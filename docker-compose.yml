@@ -1,0 +1,48 @@
+services:
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+        VITE_WS_BASE_URL: ${VITE_WS_BASE_URL:-ws://localhost:8000}
+    ports:
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      APP_QUESTDB_DSN: "host=questdb port=8812 user=admin password=quest dbname=qdb connect_timeout=5"
+      APP_IMAGE_ROOT: /srv/storage/anomalies
+      APP_CORS_ORIGINS: '["http://localhost:5173","http://localhost:3000"]'
+    volumes:
+      - images:/srv/storage
+    depends_on:
+      questdb:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+  questdb:
+    image: questdb/questdb:9.1.0
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:8812:8812"
+    volumes:
+      - questdb:/var/lib/questdb
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8812'"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+volumes:
+  images:
+  questdb:

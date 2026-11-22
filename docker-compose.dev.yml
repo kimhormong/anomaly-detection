@@ -1,0 +1,6 @@
+# Optional local-development override retained for existing workflows.
+# The root Compose file already exposes QuestDB on loopback only.
+services:
+  questdb:
+    ports:
+      - "127.0.0.1:8812:8812"
