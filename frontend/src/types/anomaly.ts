@@ -1,3 +1,5 @@
+import type { TrendConfig } from "./config";
+
 export const anomalyStatuses = [
   "NORMAL",
   "DEGRADING",
@@ -25,9 +27,9 @@ export const statusMeta: Record<
     description: "Moving average exceeds warning threshold",
   },
   CRITICAL: {
-    label: "Critical",
+    label: "NG (Not Good)",
     tone: "critical",
-    description: "Moving average exceeds critical threshold",
+    description: "Moving average exceeds NG (Not Good) threshold",
   },
 };
 export interface AnomalyEvent {
@@ -93,4 +95,25 @@ export interface ImagePage {
   page: number;
   total: number;
   total_pages: number;
+}
+
+export function evaluateImageStatus(
+  score: number,
+  config?: Pick<
+    TrendConfig,
+    "warning_threshold" | "critical_threshold" | "enabled"
+  > | null,
+  fallback?: AnomalyStatus,
+): AnomalyStatus | undefined {
+  if (
+    !config ||
+    typeof config.warning_threshold !== "number" ||
+    typeof config.critical_threshold !== "number"
+  ) {
+    return fallback;
+  }
+  if (!config.enabled) return "NORMAL";
+  if (score >= config.critical_threshold) return "CRITICAL";
+  if (score >= config.warning_threshold) return "WARNING";
+  return "NORMAL";
 }

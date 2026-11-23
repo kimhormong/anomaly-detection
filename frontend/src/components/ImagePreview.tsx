@@ -1,15 +1,27 @@
 import { useEffect, useRef } from "react";
-import type { InspectionImage } from "../types/anomaly";
+import {
+  evaluateImageStatus,
+  type AnomalyStatus,
+  type InspectionImage,
+} from "../types/anomaly";
+import type { TrendConfig } from "../types/config";
 import { imageUrl } from "../config/api";
 import StatusBadge from "./StatusBadge";
 export default function ImagePreview({
   event,
+  config,
   close,
 }: {
   event: InspectionImage;
+  config?: TrendConfig | null;
   close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const badgeStatus: AnomalyStatus | undefined = evaluateImageStatus(
+    event.score,
+    config,
+    event.status,
+  );
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -43,7 +55,7 @@ export default function ImagePreview({
         <span>
           Score <strong>{event.score.toFixed(4)}</strong>
         </span>
-        {event.status && <StatusBadge status={event.status} />}
+        {badgeStatus && <StatusBadge status={badgeStatus} />}
       </footer>
     </dialog>
   );

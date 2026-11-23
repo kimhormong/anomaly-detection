@@ -38,8 +38,6 @@ class TrendService:
                     status = Status.CRITICAL
                 elif average >= config.warning_threshold:
                     status = Status.WARNING
-                elif roc > config.degrading_roc_threshold:
-                    status = Status.DEGRADING
             results.append(
                 AnomalyResult(
                     **record.model_dump(),

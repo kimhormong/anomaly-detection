@@ -9,9 +9,12 @@ import { errorMessage } from "../services/apiClient";
 import type { TrendConfig, TrendConfigInput } from "../types/config";
 import DeviceSelector from "../components/DeviceSelector";
 import { Icon } from "../components/Icon";
-type NumericField = Exclude<keyof TrendConfigInput, "enabled">;
+type EditableNumericField = Exclude<
+  keyof TrendConfigInput,
+  "enabled" | "degrading_roc_threshold"
+>;
 const fields: {
-  key: NumericField;
+  key: EditableNumericField;
   label: string;
   help: string;
   step: string;
@@ -34,29 +37,22 @@ const fields: {
   {
     key: "warning_threshold",
     label: "Warning threshold",
-    help: "Moving average at or above this score triggers a warning.",
+    help: "Moving average at or above this score triggers Warning.",
     step: "any",
   },
   {
     key: "critical_threshold",
-    label: "Critical threshold",
-    help: "Must be strictly higher than the warning threshold.",
-    step: "any",
-  },
-  {
-    key: "degrading_roc_threshold",
-    label: "Degrading ROC threshold",
-    help: "ROC above this value signals degradation below warning level.",
+    label: "NG (Not Good) threshold",
+    help: "Must be strictly higher than the warning threshold (default 0.75 = model F1-Max).",
     step: "any",
   },
 ];
-type Draft = Record<NumericField, string> & { enabled: boolean };
+type Draft = Record<EditableNumericField, string> & { enabled: boolean };
 const toDraft = (config: TrendConfig): Draft => ({
   ma_window: String(config.ma_window),
   roc_window: String(config.roc_window),
   warning_threshold: String(config.warning_threshold),
   critical_threshold: String(config.critical_threshold),
-  degrading_roc_threshold: String(config.degrading_roc_threshold),
   enabled: config.enabled,
 });
 export default function TrendSettingsPage() {
@@ -114,7 +110,7 @@ export default function TrendSettingsPage() {
       roc_window: Number(draft.roc_window),
       warning_threshold: Number(draft.warning_threshold),
       critical_threshold: Number(draft.critical_threshold),
-      degrading_roc_threshold: Number(draft.degrading_roc_threshold),
+      degrading_roc_threshold: config?.degrading_roc_threshold ?? 0.01,
       enabled: draft.enabled,
     };
     if (
@@ -138,7 +134,7 @@ export default function TrendSettingsPage() {
     }
     if (value.critical_threshold <= value.warning_threshold) {
       setError(
-        "Critical threshold must be strictly greater than warning threshold.",
+        "NG (Not Good) threshold must be strictly greater than warning threshold.",
       );
       return;
     }
@@ -349,8 +345,8 @@ export default function TrendSettingsPage() {
           <div className="guide-step">
             <span className="guide-dot critical" />
             <div>
-              <strong>Critical</strong>
-              <p>Average reaches the critical threshold.</p>
+              <strong>NG (Not Good)</strong>
+              <p>Average reaches the NG (Not Good) threshold.</p>
             </div>
           </div>
           <div className="guide-step">
@@ -358,13 +354,6 @@ export default function TrendSettingsPage() {
             <div>
               <strong>Warning</strong>
               <p>Average reaches the warning threshold.</p>
-            </div>
-          </div>
-          <div className="guide-step">
-            <span className="guide-dot degrading" />
-            <div>
-              <strong>Degrading</strong>
-              <p>ROC exceeds the degrading threshold.</p>
             </div>
           </div>
           <div className="guide-step">

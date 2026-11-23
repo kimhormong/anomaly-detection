@@ -167,17 +167,12 @@ notifications remain future work; consult the backend
 guide for existing operational boundaries. Keep local .env files and uploaded
 images out of version control; commit both dependency lockfiles.
 
-## Jetson simulator
+## Jetson simulator (PUAD v2 Final TensorRT)
 
-Use the independent [simulator](simulator/README.md) to exercise ingestion,
-history, uploaded images and live dashboard updates without edge hardware. From
-the repository root, using the existing backend development environment:
+Use the [simulator](simulator/README.md) to run live **PUAD v2 Final** TensorRT inference (`FP16` Teacher + `INT8` Student & AutoEncoder) across all 20 dataset categories (15 MVTec AD + 5 MVTec LOCO AD, one device per category) and stream real scores and inspection images through FastAPI:
 
 ```bash
-backend/.venv/bin/python -m simulator.main --devices 3 --mode mixed --interval 1
+/home/dear/Desktop/ml_env/bin/python -m simulator.main --categories all --mode mixed --interval 1
 ```
 
-It registers missing devices and sends only through FastAPI. Mixed mode assigns
-normal, degrading and spiking behavior to the first three devices. The simulator
-guide documents an independent installation, all CLI/environment options, and
-bounded test scenarios.
+It registers missing category devices (`jetson_bottle` .. `jetson_splicing_connectors`) and sends signed `raw_score` + shifted-sigmoid `normalized_score` (`0.75` = category F1-max threshold for `NG`, `0.50–0.74` = `Warning`, `< 0.50` = `OK`) along with real dataset inspection images exclusively through FastAPI.

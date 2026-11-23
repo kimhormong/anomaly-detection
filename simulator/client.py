@@ -32,9 +32,18 @@ class SimulatorClient:
             message = str(error) or type(error).__name__
         logger.warning("[%s] request failed: %s", device_id, message)
 
-    async def ensure_device(self, device_id: str) -> bool:
+    async def ensure_device(
+        self,
+        device_id: str,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> bool:
         if device_id in self.registered:
             return True
+        device_name = name or f"Simulated {device_id}"
+        device_description = description or (
+            "PUAD v2 Final TensorRT edge simulator (Teacher FP16, Student INT8, AutoEncoder INT8)."
+        )
         try:
             response = await self.http.get(f"api/v1/devices/{device_id}")
             if response.status_code == 404:
@@ -42,8 +51,8 @@ class SimulatorClient:
                     "api/v1/devices",
                     json={
                         "device_id": device_id,
-                        "name": f"Simulated {device_id}",
-                        "description": "Development simulator; synthetic measurements, not real inspection data.",
+                        "name": device_name,
+                        "description": device_description,
                         "enabled": True,
                     },
                 )
@@ -62,10 +71,18 @@ class SimulatorClient:
             self.failure(device_id, error)
             return False
 
-    async def send(self, result: AnomalyResult, image: Path | None = None) -> bool:
+    async def send(
+        self,
+        result: AnomalyResult,
+        image: Path | None = None,
+        image_bytes: bytes | None = None,
+    ) -> bool:
         try:
             files = None
-            if image is not None:
+            if image_bytes is not None:
+                stem = image.stem if image is not None else "inspection"
+                files = {"image": (f"{stem}_heatmap.png", image_bytes, "image/png")}
+            elif image is not None:
                 try:
                     data = await asyncio.to_thread(image.read_bytes)
                     files = {
@@ -78,7 +95,7 @@ class SimulatorClient:
                     }
                 except OSError:
                     logger.warning(
-                        "[%s] cannot read sample image %s; sending score only",
+                        "[%s] cannot read inspection image %s; sending score only",
                         result.device_id,
                         image.name,
                     )
@@ -87,9 +104,11 @@ class SimulatorClient:
             )
             response.raise_for_status()
             logger.info(
-                "[%s] score=%.3f image=%s sent",
+                "[%s] raw=%+.4f norm=%.4f latency=%.2fms image=%s sent",
                 result.device_id,
+                result.raw_score,
                 result.normalized_score,
+                result.latency_ms,
                 "yes" if files else "no",
             )
             return True

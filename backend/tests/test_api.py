@@ -40,7 +40,8 @@ def test_ingest_optional_image_and_history(client):
     "override",
     [
         {"raw_score": "nan"},
-        {"raw_score": "-1"},
+        {"raw_score": "inf"},
+        {"normalized_score": "-0.1"},
         {"normalized_score": "1.1"},
         {"timestamp": "2026-11-02T00:00:00"},
         {"device_id": "../unsafe"},
@@ -51,6 +52,18 @@ def test_invalid_results(client, override):
     response = client.post("/api/v1/anomalies", data=data(**override))
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "validation_error"
+
+
+def test_signed_raw_score_with_normalized_score(client):
+    response = client.post(
+        "/api/v1/anomalies",
+        data=data(raw_score="-1.4657", normalized_score="0.5"),
+    )
+    assert response.status_code == 201, response.text
+    payload = response.json()
+    assert payload["raw_score"] == pytest.approx(-1.4657)
+    assert payload["normalized_score"] == pytest.approx(0.5)
+    assert payload["score"] == pytest.approx(0.5)
 
 
 def test_device_errors(client):

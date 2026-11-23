@@ -1,1 +1,8 @@
 httpx>=0.28,<1
+numpy>=1.26
+Pillow>=10.0
+scikit-learn>=1.3
+torch>=2.0
+torchvision>=0.15
+tqdm>=4.65
+# TensorRT runtime (provided by NVIDIA TensorRT / ml_env or JetPack on Jetson)

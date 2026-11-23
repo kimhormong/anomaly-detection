@@ -1,14 +1,19 @@
 import asyncio
 import logging
 import signal
-from collections.abc import Sequence
-from pathlib import Path
 
 import httpx
 
 from simulator.client import SimulatorClient
 from simulator.config import Config, parse_config
-from simulator.generators import ScoreGenerator, make_generators
+from simulator.generators import CategoryStreamGenerator, make_generators
+from simulator.inference import (
+    CategoryDataset,
+    InferenceBackend,
+    PUADV2TensorRTBackend,
+    discover_all_category_datasets,
+    render_heatmap_png,
+)
 
 logger = logging.getLogger("simulator")
 
@@ -28,46 +33,74 @@ class EventBudget:
         return True
 
 
-def discover_images(directory: Path) -> list[Path]:
-    try:
-        return sorted(
-            p
-            for p in directory.iterdir()
-            if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
-        )
-    except OSError:
-        return []
-
-
 async def pause(stop: asyncio.Event, seconds: float) -> None:
     try:
         await asyncio.wait_for(stop.wait(), timeout=seconds)
-    except TimeoutError:
+    except (asyncio.TimeoutError, TimeoutError):
         pass
 
 
 async def simulate_device(
-    generator: ScoreGenerator,
+    generator: CategoryStreamGenerator,
     config: Config,
     client: SimulatorClient,
-    images: Sequence[Path],
+    backend: InferenceBackend,
     budget: EventBudget,
     stop: asyncio.Event,
 ) -> None:
-    logger.info("[%s] mode=%s", generator.device_id, generator.mode)
+    description = (
+        f"PUAD v2 Final TensorRT (Teacher FP16, Student INT8, AutoEncoder INT8) "
+        f"inspection stream for category '{generator.category}' ({generator.spec.domain_label})."
+    )
+    logger.info(
+        "[%s] category=%s domain=%s mode=%s (good=%d anomaly=%d)",
+        generator.device_id,
+        generator.category,
+        generator.spec.domain,
+        generator.mode,
+        len(generator.dataset.good_images),
+        len(generator.dataset.anomaly_images),
+    )
     failures = 0
     loop = asyncio.get_running_loop()
     while not stop.is_set() and budget.claim():
         started = loop.time()
-        result = generator.next()
+        step, image_path = generator.next_image()
         success = False
-        if await client.ensure_device(generator.device_id):
-            image = (
-                generator.image_random.choice(images)
-                if images and generator.wants_image(result.normalized_score)
-                else None
+        try:
+            output = await backend.infer(generator.category, image_path)
+            result = generator.build_result(step, output)
+            if await client.ensure_device(
+                generator.device_id,
+                name=generator.spec.display_name,
+                description=description,
+            ):
+                wants_img = generator.wants_image(result.normalized_score)
+                upload_image = image_path if wants_img else None
+                heatmap_bytes = None
+                if wants_img and output.anomaly_map is not None:
+                    try:
+                        heatmap_bytes = await asyncio.to_thread(
+                            render_heatmap_png, image_path, output.anomaly_map
+                        )
+                    except OSError as error:
+                        logger.warning(
+                            "[%s] cannot render heatmap for %s (%s); sending score only",
+                            generator.device_id,
+                            image_path.name,
+                            error,
+                        )
+                        upload_image = None
+                success = await client.send(
+                    result, upload_image, image_bytes=heatmap_bytes
+                )
+        except Exception as error:
+            logger.warning(
+                "[%s] inference failed on %s: %s",
+                generator.device_id,
+                image_path,
+                error,
             )
-            success = await client.send(result, image)
         if success:
             budget.sent += 1
             failures = 0
@@ -88,6 +121,8 @@ async def run(
     config: Config,
     stop: asyncio.Event | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    backend: InferenceBackend | None = None,
+    datasets: dict[str, CategoryDataset] | None = None,
 ) -> EventBudget:
     config.validate()
     stop = stop if stop is not None else asyncio.Event()
@@ -99,38 +134,51 @@ async def run(
             signals.append(name)
         except (NotImplementedError, RuntimeError):
             pass
-    images = discover_images(config.sample_images)
-    if not images:
-        logger.info(
-            "No sample images in %s; continuing with scores only", config.sample_images
-        )
-    budget = EventBudget(config.max_events)
-    generators = make_generators(config)
-    logger.info(
-        "Simulating %d devices; interval=%.3fs per device; max_events=%s",
-        config.devices,
-        config.interval,
-        config.max_events or "unlimited",
+
+    active_categories = config.active_categories
+    resolved_datasets = (
+        datasets
+        if datasets is not None
+        else discover_all_category_datasets(config.dataset_dir, active_categories)
     )
+    owns_backend = backend is None
+    active_backend: InferenceBackend = (
+        PUADV2TensorRTBackend(config.engines_dir) if backend is None else backend
+    )
+
+    budget = EventBudget(config.max_events)
     try:
+        await active_backend.warmup(active_categories)
+        generators = make_generators(config, resolved_datasets)
+        device_count = len(generators)
+        logger.info(
+            "Simulating %d category devices with PUAD v2 Final TensorRT; "
+            "interval=%.3fs per device; max_events=%s",
+            device_count,
+            config.interval,
+            config.max_events or "unlimited",
+        )
         async with httpx.AsyncClient(
             base_url=config.api_url.rstrip("/") + "/",
             timeout=httpx.Timeout(config.timeout),
             limits=httpx.Limits(
-                max_connections=config.devices, max_keepalive_connections=config.devices
+                max_connections=max(20, device_count),
+                max_keepalive_connections=max(20, device_count),
             ),
             transport=transport,
         ) as http:
             client = SimulatorClient(http)
             await asyncio.gather(
                 *(
-                    simulate_device(g, config, client, images, budget, stop)
+                    simulate_device(g, config, client, active_backend, budget, stop)
                     for g in generators
                 )
             )
     finally:
         for name in signals:
             loop.remove_signal_handler(name)
+        if owns_backend:
+            active_backend.close()
         logger.info(
             "Stopped: generated=%d sent=%d failed_or_skipped=%d",
             budget.generated,

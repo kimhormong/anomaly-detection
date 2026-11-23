@@ -1,211 +1,91 @@
-# Jetson anomaly simulator
+# Jetson PUAD v2 Final TensorRT Simulator
 
-An independent development tool that mimics multiple Jetson devices. It submits
-synthetic measurements through FastAPI's public HTTP API, exercising ingestion,
-QuestDB persistence, trend processing, image storage, WebSocket broadcasts, and
-the React dashboard. It performs no inference and imports no backend internals.
+Edge simulator that runs real **PUAD v2 Final** inference on TensorRT (`Teacher = FP16`, `Student = INT8`, `AutoEncoder = INT8`) across all **20 dataset categories** (15 MVTec AD + 5 MVTec LOCO AD) and streams live measurements and real inspection images to FastAPI's public HTTP API.
 
-## Installation
+## Architecture
 
-Use Python 3.12+ and run commands from the repository root. To give the simulator
-its own environment without creating a Python project at the repository root:
+- **Model**: PUAD v2 Final (`puad_v2_final`, version `trt_t-fp16_s-int8_ae-int8`)
+  - `teacher.engine`: TensorRT **FP16** (preserving original FP32 channel normalization)
+  - `student.engine`: TensorRT symmetric **INT8** Q/DQ
+  - `autoencoder.engine`: TensorRT symmetric **INT8** Q/DQ
+  - `cue_stats.pt`: Precomputed zero-data statistical baseline (4-cue unweighted z-score sum: `z_pixel + z_cs_max + z_spatial_var + z_log_maha` with calibrated per-category F1-max threshold)
+- **Devices**: Maps **1 device per category** (`20` devices total by default: `jetson_bottle` .. `jetson_splicing_connectors`).
+- **Score Calibration**:
+  - `raw_score`: Exact signed 4-cue standardized PUAD v2 score $S(x)$ stored in QuestDB alongside `normalized_score`.
+  - `normalized_score`: Shifted sigmoid in `[0, 1]` anchored at each category's F1-Max threshold $\tau^*$ (`0.75` = $\tau^*$ for `NG / Critical`, `0.50–0.74` = `Warning`, `< 0.50` = `OK / Normal`), used by the dashboard and trend engine.
+- **Inspection Images with Heatmap**: Overlays the quantile-calibrated `256×256` PUAD v2 spatial anomaly map onto the inspected dataset image as a thermal heatmap PNG when selected by `IMAGE_UPLOAD_PROBABILITY`.
 
-```bash
-uv venv simulator/.venv --python 3.12
-uv pip install --python simulator/.venv/bin/python -r simulator/requirements.txt
-simulator/.venv/bin/python -m simulator.main
-```
+## Run with the Monitoring Stack
 
-Alternatively, install simulator/requirements.txt in an existing environment and
-run `python -m simulator.main`. The backend's development environment already
-contains httpx, so `backend/.venv/bin/python -m simulator.main` also works without
-coupling the simulator to backend code. Only httpx is a runtime dependency.
-
-## Run with the system
-
-First start the existing services from the repository root:
+1. Ensure the monitoring stack is running from `anomaly-detection/`:
 
 ```bash
 docker compose up --build -d
 ```
 
-Then run a simulator in another terminal:
+2. Run the simulator across all 20 categories using the TensorRT Python environment (`/home/dear/Desktop/ml_env/bin/python`):
 
 ```bash
-simulator/.venv/bin/python -m simulator.main \
-  --devices 3 --interval 1 --mode mixed --api-url http://localhost:8000
+cd /home/dear/Desktop/PUAD/anomaly-detection
+/home/dear/Desktop/ml_env/bin/python -m simulator.main \
+  --categories all --mode mixed --interval 1 --api-url http://localhost:8000
 ```
 
-Open http://localhost:5173, click Refresh to load newly registered devices, and
-select jetson_01, jetson_02, or jetson_03. The default mixed assignment is:
+Open http://localhost:5173, click **Refresh**, and choose any of the 20 category devices (e.g. `Bottle (MVTec AD) · jetson_bottle`, `Screw Bag (MVTec LOCO) · jetson_screw_bag`).
 
-- jetson_01: normal
-- jetson_02: gradual degradation
-- jetson_03: occasional spikes
-
-Extra devices cycle through recovery, noisy, then the same sequence again.
-The simulator registers missing devices and labels them as synthetic development
-data. Existing devices and their configuration are never overwritten. Disabled
-devices remain disabled and skip ingestion. Registration is retried if the backend
-is initially unavailable. Use a distinct prefix when sharing a backend with real
-devices, for example `--device-prefix simjetson`.
-
-## Command-line configuration
-
-CLI arguments override environment variables. Environment variables are read from
-the process; .env files are **not** loaded automatically. You can copy .env.example
-to simulator/.env and export its values in your shell if desired.
+## Command-Line Configuration
 
 | CLI flag | Environment variable | Default |
 | --- | --- | --- |
-| --api-url | API_URL | http://localhost:8000 |
-| --devices | DEVICE_COUNT | 3 |
-| --device-prefix | DEVICE_PREFIX | jetson |
-| --interval | INTERVAL_SECONDS | 1 |
-| --mode | MODE | mixed |
-| --anomaly-probability | ANOMALY_PROBABILITY | 0.10 |
-| --image-probability | IMAGE_UPLOAD_PROBABILITY | 0.50 |
-| --seed | RANDOM_SEED | Unseeded |
-| --max-events | MAX_EVENTS | Unlimited |
-| --degradation-slope | DEGRADATION_SLOPE | 0.01 per sample |
-| --noise-stddev | NOISE_STDDEV | 0.025 |
-| --baseline | BASELINE_SCORE | 0.12 |
-| --recovery-start | RECOVERY_START | 0.85 |
-| --timeout | REQUEST_TIMEOUT_SECONDS | 5 seconds |
-| --sample-images | SAMPLE_IMAGES_DIR | simulator/sample_images |
-| --device-mode DEVICE=MODE | DEVICE_MODES | No overrides |
-
-DEVICE_MODES is a comma-separated list such as
-`jetson_01=normal,jetson_02=degradation,jetson_03=spike`. Repeat --device-mode for
-multiple overrides; CLI overrides replace environment entries for the same ID.
-Per-device overrides must name an ID generated by the chosen prefix/count and
-must use a concrete mode (not mixed).
-
-Probabilities and score settings must be finite in [0,1]. Intervals/timeouts must
-be positive and finite; counts are positive integers (up to 1000 devices).
-Invalid settings exit with a concise argparse error. --max-events is a **global**
-limit on generated events across all devices, including failed/skipped attempts;
-it is not a per-device limit or successful-write target.
+| `--api-url` | `API_URL` | `http://localhost:8000` |
+| `--categories` | `CATEGORIES` | `all` (`all`, `mvtec_ad`, `mvtec_loco_ad`, or comma-separated list) |
+| `--devices` | `DEVICE_COUNT` | All selected categories (`20` for `all`) |
+| `--device-prefix` | `DEVICE_PREFIX` | `jetson` |
+| `--interval` | `INTERVAL_SECONDS` | `1` |
+| `--mode` | `MODE` | `mixed` |
+| `--anomaly-probability` | `ANOMALY_PROBABILITY` | `0.15` |
+| `--image-probability` | `IMAGE_UPLOAD_PROBABILITY` | `0.50` |
+| `--seed` | `RANDOM_SEED` | Unseeded |
+| `--max-events` | `MAX_EVENTS` | Unlimited |
+| `--degradation-slope` | `DEGRADATION_SLOPE` | `0.02` per sample |
+| `--noise-stddev` | `NOISE_STDDEV` | `0.05` |
+| `--recovery-start` | `RECOVERY_START` | `0.85` |
+| `--timeout` | `REQUEST_TIMEOUT_SECONDS` | `10` seconds |
+| `--engines-dir` | `ENGINES_DIR` | `../v2_final_tensorrt/engines` |
+| `--dataset-dir` | `DATASET_DIR` | `../dataset` |
+| `--device-mode TARGET=MODE` | `DEVICE_MODES` | No overrides (`TARGET` may be `jetson_bottle` or `bottle`) |
 
 ## Modes
 
-| Mode | Behavior |
+| Mode | Real Image Sampling Behavior |
 | --- | --- |
-| normal | Low scores around baseline, with small correlated variation |
-| spike | Normal baseline with independent occasional high scores (0.80–0.98) |
-| degradation | Baseline plus slope per sample, with small correlated variation |
-| recovery | Starts at recovery-start and decreases by slope toward baseline |
-| noisy | Correlated noise around baseline, using the full noise-stddev |
-| mixed | Assigns normal, degradation, spike, recovery, noisy cyclically |
+| `normal` | Samples unseen `test/good` images from the category |
+| `spike` | Samples `test/good` images with occasional `test/<defect>` anomalies at `--anomaly-probability` |
+| `degradation` | Defect probability ramps from `0` up to `1` by `--degradation-slope` per frame |
+| `recovery` | Defect probability starts at `--recovery-start` and decreases toward `0` |
+| `noisy` | Correlated fluctuating defect rate around baseline |
+| `replay` | Cycles through every unseen `test/` image (`good` + all defect types) in the category |
+| `mixed` | Cycles `normal`, `degradation`, `spike`, `recovery`, `noisy`, `replay` across category devices |
 
-Each device maintains independent state and random streams. Noise has temporal
-correlation rather than being an unrelated random score every frame. Scores are
-clamped to [0,1]. Degradation stays near 1 after saturating; recovery settles near
-the baseline. Restart to reset the progression.
+## Useful Examples
 
-A seed reproduces per-device scores, latencies, and image decisions for the same
-settings. Device scheduling and enabling/disabling image uploads do not alter the
-score stream. Timestamps, run UUIDs, and the number of events scheduled to each
-device are not seed-controlled. Product IDs combine a per-device run UUID with a
-frame counter, remaining unique across events and runs.
-
-### Useful scenarios
-
-Quick finite demo, 30 total events:
+Replay all test images across all 20 categories (bounded at 100 events):
 
 ```bash
-simulator/.venv/bin/python -m simulator.main --max-events 30 --seed 42
+/home/dear/Desktop/ml_env/bin/python -m simulator.main \
+  --categories all --mode replay --interval 0.5 --max-events 100 --seed 42
 ```
 
-Faster degradation and stronger visible noise:
+Run only MVTec LOCO AD categories (5 devices) or specific categories:
 
 ```bash
-simulator/.venv/bin/python -m simulator.main \
-  --mode degradation --degradation-slope 0.02 --interval 0.5
-
-simulator/.venv/bin/python -m simulator.main \
-  --mode noisy --baseline 0.4 --noise-stddev 0.12
+/home/dear/Desktop/ml_env/bin/python -m simulator.main --categories mvtec_loco_ad --mode spike
+/home/dear/Desktop/ml_env/bin/python -m simulator.main --categories bottle,cable,screw_bag --device-mode screw_bag=degradation
 ```
 
-Device-specific modes:
+## Verification
 
 ```bash
-simulator/.venv/bin/python -m simulator.main --mode normal \
-  --device-mode jetson_02=degradation --device-mode jetson_03=spike
+cd /home/dear/Desktop/PUAD/anomaly-detection
+/home/dear/Desktop/ml_env/bin/python -m unittest discover -s simulator/tests -v
 ```
-
-Five events per second **per device**, bounded at 300 generated events:
-
-```bash
-simulator/.venv/bin/python -m simulator.main --interval 0.2 --max-events 300
-```
-
-Force high spikes and image uploads to test thumbnails:
-
-```bash
-simulator/.venv/bin/python -m simulator.main \
-  --devices 1 --mode spike --anomaly-probability 1 \
-  --image-probability 1 --max-events 10
-```
-
-Warning/critical statuses are determined by the backend's configured **moving
-average**, not individual spike scores. A single spike may remain NORMAL under a
-large MA window. Use Trend Settings to adjust a simulated device's window and
-thresholds when testing transitions. The simulator never changes trend settings.
-ROC units are score per sample; choose slope/thresholds accordingly.
-
-## Images
-
-A reusable, visibly labeled synthetic JPEG is included. Add JPEG, PNG, or WebP
-files to simulator/sample_images/ or pass --sample-images /path/to/images. Files
-are discovered once at startup; no image is generated per request. The runtime
-requires no Pillow or inference/image-generation packages.
-
-At scores >= 0.5 the upload probability is IMAGE_UPLOAD_PROBABILITY. Below 0.5 it
-is one tenth of that probability, so normal events usually have no image. Set
---image-probability 0 for score-only testing. If the directory is missing/empty,
-the simulator logs once and continues without images. If a chosen file becomes
-unreadable, that event falls back to scores only. Invalid image contents are
-reported through the backend's normal upload validation.
-
-Images use multipart/form-data with flat ingestion fields. Score-only events use
-URL-encoded form fields, which the existing endpoint accepts. FastAPI generates
-the stored image URL; the simulator never writes backend storage directly.
-
-## Timing, failures and shutdown
-
-One asyncio task runs per device, sharing a bounded httpx connection pool. Each
-device allows one event request in flight, preventing an unbounded queue. A slow
-device request does not block other device tasks. Interval is the desired minimum
-start-to-start time; slow network/backend operations reduce the achieved rate.
-There are no catch-up bursts and this is not an inference or camera-FPS benchmark.
-
-Connection errors, timeouts, registration failures, and non-success HTTP responses
-are logged without terminating the other devices. A failing device backs off
-independently (1, 2, 4, 8, 16, then up to 30 seconds, or its configured interval
-when longer). Successful sends restore its normal interval. Failed generated
-events are dropped; the next attempt is a new measurement. There is no durable
-outbox or duplicate-prone automatic replay of an ambiguous POST.
-
-Ctrl+C or SIGTERM stops new event generation and wakes interval waits. Active
-event requests can finish subject to configured HTTP timeouts; clients then close
-cleanly. A second Ctrl+C may force cancellation on platforms using asyncio's
-fallback interrupt handling. The final log counts generated, sent, and
-failed/skipped events. HTTP failure runs still exit normally; inspect that summary
-when using --max-events for testing.
-
-## Verify
-
-Using an environment containing httpx (tests need no pytest):
-
-```bash
-simulator/.venv/bin/python -m unittest discover -s simulator/tests -v
-```
-
-The tests cover generator trends, clamping, deterministic independent streams,
-CLI/environment precedence, request formats, registration, failure recovery,
-missing-image fallback, concurrency, exact global limits, and graceful stopping.
-An end-to-end bounded run was also verified against the local FastAPI/QuestDB
-stack: 24 events persisted, all 24 arrived through WebSocket, and uploaded images
-were retrievable. The verification devices use the simcheck_ prefix and are
-synthetic development fixtures.

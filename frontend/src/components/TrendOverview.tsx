@@ -27,7 +27,7 @@ export default function TrendOverview({ events }: { events: AnomalyEvent[] }) {
           </dd>
         </div>
         <div>
-          <dt>Critical measurements</dt>
+          <dt>NG (Not Good) measurements</dt>
           <dd className={summary.counts.CRITICAL ? "overview-critical" : ""}>
             {summary.counts.CRITICAL.toLocaleString()}
           </dd>

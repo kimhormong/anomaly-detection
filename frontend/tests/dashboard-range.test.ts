@@ -87,7 +87,7 @@ describe("dashboard metrics follow the selected range", () => {
     );
     const { metrics } = mount();
     await waitFor(() => expect(metrics.getByText("No data")).toBeTruthy());
-    expect(metrics.queryByText("Critical")).toBeNull();
+    expect(metrics.queryByText("NG (Not Good)")).toBeNull();
     expect(metrics.queryByText("0.990")).toBeNull();
     expect(
       mocks.history.mock.calls.every(
@@ -106,13 +106,15 @@ describe("dashboard metrics follow the selected range", () => {
           : [],
     );
     const { view, metrics } = mount();
-    await waitFor(() => expect(metrics.getByText("Critical")).toBeTruthy());
+    await waitFor(() =>
+      expect(metrics.getByText("NG (Not Good)")).toBeTruthy(),
+    );
     fireEvent.change(view.getByRole("combobox", { name: /Historical range/ }), {
-      target: { value: "10m" },
+      target: { value: "5m" },
     });
     await waitFor(() => expect(metrics.getByText("No data")).toBeTruthy());
     expect(metrics.queryByText("0.900")).toBeNull();
-    expect(metrics.queryByText("Critical")).toBeNull();
+    expect(metrics.queryByText("NG (Not Good)")).toBeNull();
   });
 
   it("uses the latest point in a custom range and ignores live events outside it", async () => {
@@ -121,7 +123,9 @@ describe("dashboard metrics follow the selected range", () => {
       query.has_image ? [] : [older],
     );
     const { view, metrics } = mount();
-    await waitFor(() => expect(metrics.getByText("Critical")).toBeTruthy());
+    await waitFor(() =>
+      expect(metrics.getByText("NG (Not Good)")).toBeTruthy(),
+    );
     fireEvent.change(view.getByRole("combobox", { name: /Historical range/ }), {
       target: { value: "custom" },
     });
@@ -132,12 +136,14 @@ describe("dashboard metrics follow the selected range", () => {
       target: { value: localInput(Date.now() - 40 * 60000) },
     });
     fireEvent.click(view.getByRole("button", { name: "Apply range" }));
-    await waitFor(() => expect(metrics.getByText("Critical")).toBeTruthy());
+    await waitFor(() =>
+      expect(metrics.getByText("NG (Not Good)")).toBeTruthy(),
+    );
     act(() => mocks.onEvent?.(measurement(0, 0.2, "NORMAL")));
-    expect(metrics.getByText("Critical")).toBeTruthy();
+    expect(metrics.getByText("NG (Not Good)")).toBeTruthy();
     expect(metrics.queryByText("0.200")).toBeNull();
     act(() => mocks.onEvent?.(measurement(44, 0.6, "WARNING")));
     await waitFor(() => expect(metrics.getByText("Warning")).toBeTruthy());
-    expect(metrics.queryByText("Critical")).toBeNull();
+    expect(metrics.queryByText("NG (Not Good)")).toBeNull();
   });
 });

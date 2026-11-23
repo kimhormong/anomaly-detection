@@ -16,7 +16,7 @@ class AnomalyInput(Model):
     device_id: DeviceId
     timestamp: AwareDatetime
     product_id: str | None = Field(default=None, max_length=128)
-    raw_score: float = Field(ge=0)
+    raw_score: float
     normalized_score: float | None = Field(default=None, ge=0, le=1)
     model_name: str | None = Field(default=None, max_length=128)
     model_version: str = Field(min_length=1, max_length=128)

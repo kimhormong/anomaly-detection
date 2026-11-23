@@ -13,8 +13,10 @@ import {
 } from "react-router-dom";
 import { useDevices } from "../hooks/useDevices";
 import { getDeviceImages, IMAGE_PAGE_SIZE } from "../services/anomalyApi";
+import { getTrendConfig } from "../services/configApi";
 import { errorMessage } from "../services/apiClient";
 import { type InspectionImage } from "../types/anomaly";
+import type { TrendConfig } from "../types/config";
 import DeviceSelector from "../components/DeviceSelector";
 import RecentAnomalies from "../components/RecentAnomalies";
 import { Icon } from "../components/Icon";
@@ -40,6 +42,7 @@ export default function DeviceImagesPage() {
     reload,
   } = useDevices();
   const [items, setItems] = useState<InspectionImage[]>([]);
+  const [config, setConfig] = useState<TrendConfig | null>(null);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -91,8 +94,15 @@ export default function DeviceImagesPage() {
 
   useEffect(() => {
     setItems([]);
+    setConfig(null);
     paginationTop.current = null;
-  }, [deviceId]);
+    if (!deviceId) return;
+    const controller = new AbortController();
+    getTrendConfig(deviceId, controller.signal)
+      .then(setConfig)
+      .catch(() => {});
+    return () => controller.abort();
+  }, [deviceId, revision]);
 
   useEffect(() => {
     void load();
@@ -184,6 +194,7 @@ export default function DeviceImagesPage() {
         <RecentAnomalies
           key={deviceId}
           events={items}
+          config={config}
           loading={loading}
           error=""
           limit={null}

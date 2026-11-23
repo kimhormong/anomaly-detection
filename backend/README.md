@@ -57,7 +57,8 @@ wrapper. URL-encoded forms also work without an image. HTTP 201 returns a record
 ID, measurement, optional image URL, metrics, status, and effective config version.
 
 Timestamps require a timezone and are converted to UTC with microsecond precision.
-Scores and latency must be finite and nonnegative; normalized scores are in [0,1].
+Scores and latency must be finite; latency is nonnegative, raw scores may be signed
+(e.g., standardized z-scores), and normalized scores are in [0,1].
 Device IDs use letters, digits, underscores and hyphens, up to 64 characters.
 The ID `default` is reserved. Disabled devices reject ingestion with HTTP 409.
 Images are verified as JPEG, PNG or WebP independently of supplied names/MIME.

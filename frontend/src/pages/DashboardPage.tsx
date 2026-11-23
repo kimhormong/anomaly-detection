@@ -15,9 +15,11 @@ import DeviceSelector from "../components/DeviceSelector";
 import RecentAnomalies from "../components/RecentAnomalies";
 import { Icon } from "../components/Icon";
 const ranges = {
-  "10m": 10 * 60000,
+  "5m": 5 * 60000,
   "30m": 30 * 60000,
   "1h": 3600000,
+  "2h": 2 * 3600000,
+  "4h": 4 * 3600000,
   "24h": 86400000,
 };
 const format = (value?: number, signed = false) =>
@@ -235,9 +237,11 @@ export default function DashboardPage() {
               setImages([]);
             }}
           >
-            <option value="10m">Last 10 minutes</option>
+            <option value="5m">Last 5 minutes</option>
             <option value="30m">Last 30 minutes</option>
             <option value="1h">Last 1 hour</option>
+            <option value="2h">Last 2 hours</option>
+            <option value="4h">Last 4 hours</option>
             <option value="24h">Last 24 hours</option>
             <option value="custom">Custom range</option>
           </select>
@@ -432,6 +436,7 @@ export default function DashboardPage() {
         </div>
         <RecentAnomalies
           events={[...images].reverse()}
+          config={config}
           loading={loading}
           error={imageError}
         />

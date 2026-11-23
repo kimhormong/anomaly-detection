@@ -234,6 +234,33 @@ describe("device image archive", () => {
       25,
     );
   });
+  it("rates image cards by the image's own score against NG and Warning thresholds", async () => {
+    const { createElement } = await import("react");
+    const { render } = await import("@testing-library/react");
+    const { default: RecentAnomalies } =
+      await import("../src/components/RecentAnomalies");
+    const view = render(
+      createElement(RecentAnomalies, {
+        events: [{ ...event, id: "high-img", score: 0.89, status: "WARNING" }],
+        config: {
+          device_id: "default",
+          version: 0,
+          created_at: event.timestamp,
+          updated_at: event.timestamp,
+          ma_window: 20,
+          roc_window: 5,
+          warning_threshold: 0.5,
+          critical_threshold: 0.75,
+          degrading_roc_threshold: 0.01,
+          enabled: true,
+        },
+        loading: false,
+        error: "",
+      }),
+    );
+    expect(view.getByText("NG (Not Good)")).toBeTruthy();
+    expect(view.queryByText("Warning")).toBeNull();
+  });
 });
 
 describe("configuration scope", () => {

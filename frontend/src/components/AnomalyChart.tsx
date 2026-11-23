@@ -29,6 +29,8 @@ echarts.use([
   CanvasRenderer,
 ]);
 
+const VISIBLE_SAMPLE_WINDOW = 25;
+
 export default function AnomalyChart({
   events,
   config,
@@ -43,6 +45,31 @@ export default function AnomalyChart({
   const { colors } = useTheme();
   const chart = useRef<ReactECharts>(null);
   const [expanded, setExpanded] = useState(false);
+  const [evenSpacing, setEvenSpacing] = useState(true);
+  const [autoFollow, setAutoFollow] = useState(true);
+
+  const zoomWindow = useMemo(() => {
+    if (!autoFollow || !events.length) return null;
+    if (evenSpacing) {
+      if (events.length <= VISIBLE_SAMPLE_WINDOW) return null;
+      return {
+        startValue: events.length - VISIBLE_SAMPLE_WINDOW,
+        endValue: events.length - 1,
+      };
+    }
+    const recentIdx = Math.max(0, events.length - VISIBLE_SAMPLE_WINDOW);
+    const first = Date.parse(events[recentIdx].timestamp);
+    const last = Date.parse(events[events.length - 1].timestamp);
+    const totalRange = Math.max(end - start, 1000);
+    const dataSpan = Math.max(last - first, 0);
+    if (recentIdx === 0 && dataSpan >= totalRange * 0.6) return null;
+    const targetSpan = Math.min(totalRange, Math.max(dataSpan * 1.2, 45000));
+    const padRight = Math.max(targetSpan * 0.06, 2000);
+    const viewEnd = Math.min(end, last + padRight);
+    const viewStart = Math.max(start, viewEnd - targetSpan);
+    return { startValue: viewStart, endValue: viewEnd };
+  }, [autoFollow, evenSpacing, events, start, end]);
+
   const option = useMemo<EChartsOption>(() => {
     let maximum = 1;
     for (const event of events)
@@ -54,6 +81,18 @@ export default function AnomalyChart({
     if (config?.enabled)
       maximum = Math.max(maximum, config.critical_threshold * 1.12);
     maximum = Math.ceil(maximum * 5) / 5;
+
+    const categorySlots = events.map((_, index) => String(index));
+    const formatSlotLabel = (value: string | number) => {
+      const item = events[Number(value)];
+      if (!item) return "";
+      return new Date(item.timestamp).toLocaleTimeString(undefined, {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+    };
+
     return {
       animation: false,
       textStyle: { color: colors.text, fontSize: 13 },
@@ -73,20 +112,45 @@ export default function AnomalyChart({
         textStyle: { color: colors.text, fontSize: 13 },
         axisPointer: {
           type: "cross",
-          label: { backgroundColor: colors.subtle, color: colors.text },
+          label: {
+            backgroundColor: colors.subtle,
+            color: colors.text,
+            formatter: (params) =>
+              evenSpacing && params.axisDimension === "x"
+                ? formatSlotLabel(String(params.value))
+                : typeof params.value === "number"
+                  ? params.axisDimension === "x"
+                    ? new Date(params.value).toLocaleTimeString()
+                    : params.value.toFixed(4)
+                  : String(params.value),
+          },
         },
         valueFormatter: (value) =>
           typeof value === "number" ? value.toFixed(4) : String(value),
       },
       grid: { left: 58, right: 42, top: 55, bottom: 112 },
-      xAxis: {
-        type: "time",
-        min: start,
-        max: end,
-        axisLine: { lineStyle: { color: colors.border } },
-        axisTick: { show: false },
-        axisLabel: { color: colors.muted, hideOverlap: true, fontSize: 13 },
-      },
+      xAxis: evenSpacing
+        ? {
+            type: "category",
+            boundaryGap: true,
+            data: categorySlots,
+            axisLine: { lineStyle: { color: colors.border } },
+            axisTick: { show: false },
+            axisLabel: {
+              color: colors.muted,
+              hideOverlap: true,
+              fontSize: 13,
+              formatter: formatSlotLabel,
+            },
+          }
+        : {
+            type: "time",
+            min: start,
+            max: end,
+            axisLine: { lineStyle: { color: colors.border } },
+            axisTick: { show: false },
+            axisLabel: { color: colors.muted, hideOverlap: true, fontSize: 13 },
+          },
       yAxis: {
         type: "value",
         name: "Score",
@@ -105,9 +169,10 @@ export default function AnomalyChart({
           id: "trend-inside",
           type: "inside",
           filterMode: "none",
-          zoomOnMouseWheel: false,
+          zoomOnMouseWheel: true,
           moveOnMouseWheel: false,
           preventDefaultMouseMove: false,
+          ...(zoomWindow ?? {}),
         },
         {
           id: "trend-overview",
@@ -121,6 +186,7 @@ export default function AnomalyChart({
           fillerColor: colors.chartSelection,
           backgroundColor: colors.subtle,
           brushSelect: true,
+          ...(zoomWindow ?? {}),
           dataBackground: {
             lineStyle: { color: colors.muted },
             areaStyle: { color: colors.grid },
@@ -139,11 +205,13 @@ export default function AnomalyChart({
           id: "anomaly-score",
           name: "Anomaly score",
           type: "line",
-          showSymbol: events.length < 2,
+          showSymbol: evenSpacing || events.length <= 150,
           symbolSize: 7,
-          lineStyle: { width: 1.8 },
+          lineStyle: { width: 2 },
           areaStyle: { color: colors.chartArea },
-          data: events.map((e) => [e.timestamp, e.score]),
+          data: evenSpacing
+            ? events.map((e) => e.score)
+            : events.map((e) => [e.timestamp, e.score]),
           markPoint: events.length
             ? {
                 symbol: "circle",
@@ -191,7 +259,7 @@ export default function AnomalyChart({
                     lineStyle: { color: colors.amber, type: "dashed" },
                   },
                   {
-                    name: "Critical",
+                    name: "NG (Not Good)",
                     yAxis: config.critical_threshold,
                     lineStyle: { color: colors.red, type: "dashed" },
                   },
@@ -205,19 +273,31 @@ export default function AnomalyChart({
           type: "line",
           showSymbol: false,
           lineStyle: { width: 2.8, type: "dashed" },
-          data: events.map((e) => [e.timestamp, e.moving_average ?? null]),
+          data: evenSpacing
+            ? events.map((e) => e.moving_average ?? null)
+            : events.map((e) => [e.timestamp, e.moving_average ?? null]),
         },
       ],
     };
-  }, [events, config, start, end, colors]);
+  }, [events, config, start, end, colors, evenSpacing, zoomWindow]);
 
   function fullRange() {
+    setAutoFollow(false);
     chart.current
       ?.getEchartsInstance()
       .dispatchAction({ type: "dataZoom", start: 0, end: 100 });
   }
   function fitData() {
     if (!events.length) return;
+    setAutoFollow(true);
+    if (evenSpacing) {
+      chart.current?.getEchartsInstance().dispatchAction({
+        type: "dataZoom",
+        startValue: Math.max(0, events.length - VISIBLE_SAMPLE_WINDOW),
+        endValue: events.length - 1,
+      });
+      return;
+    }
     let first = end,
       last = start;
     for (const event of events) {
@@ -225,7 +305,7 @@ export default function AnomalyChart({
       first = Math.min(first, time);
       last = Math.max(last, time);
     }
-    const padding = Math.max((last - first) * 0.04, 1000);
+    const padding = Math.max((last - first) * 0.06, 2000);
     chart.current?.getEchartsInstance().dispatchAction({
       type: "dataZoom",
       startValue: Math.max(start, first - padding),
@@ -235,15 +315,29 @@ export default function AnomalyChart({
   return (
     <div className="score-chart">
       <div className="chart-tools">
-        <span>Drag the overview below to inspect a time span.</span>
+        <span>
+          Scroll on the chart or drag the overview slider below to inspect
+          samples.
+        </span>
         <div>
+          <button
+            type="button"
+            className="button button-secondary"
+            aria-pressed={evenSpacing}
+            onClick={() => {
+              setEvenSpacing((value) => !value);
+              setAutoFollow(true);
+            }}
+          >
+            {evenSpacing ? "Time axis" : "Even spacing"}
+          </button>
           <button
             type="button"
             className="button button-secondary"
             disabled={!events.length}
             onClick={fitData}
           >
-            Fit data
+            Latest samples
           </button>
           <button
             type="button"
@@ -263,16 +357,26 @@ export default function AnomalyChart({
         </div>
       </div>
       <ReactECharts
+        key={evenSpacing ? "even" : "time"}
         ref={chart}
         echarts={echarts}
         option={option}
-        replaceMerge={["series"]}
+        onEvents={{
+          datazoom: (params: unknown) => {
+            if (params && typeof params === "object" && "batch" in params) {
+              setAutoFollow(false);
+            }
+          },
+        }}
+        replaceMerge={["series", "xAxis"]}
         style={{ height: expanded ? 680 : 480, width: "100%" }}
         opts={{ renderer: "canvas" }}
       />
       <div className="chart-range-caption">
         <time>{new Date(start).toLocaleString()}</time>
-        <span>Selected-range overview</span>
+        <span>
+          {evenSpacing ? "Evenly spaced samples" : "Selected-range overview"}
+        </span>
         <time>{new Date(end).toLocaleString()}</time>
       </div>
     </div>

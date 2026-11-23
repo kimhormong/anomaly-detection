@@ -1,18 +1,25 @@
 import { useState } from "react";
-import type { InspectionImage } from "../types/anomaly";
-import { eventKey } from "../types/anomaly";
+import {
+  evaluateImageStatus,
+  eventKey,
+  type InspectionImage,
+} from "../types/anomaly";
+import type { TrendConfig } from "../types/config";
 import { imageUrl } from "../config/api";
 import ImagePreview from "./ImagePreview";
 import StatusBadge from "./StatusBadge";
 import { Icon } from "./Icon";
 function Thumbnail({
   event,
+  config,
   open,
 }: {
   event: InspectionImage;
+  config?: TrendConfig | null;
   open: () => void;
 }) {
   const [failed, setFailed] = useState(false);
+  const badgeStatus = evaluateImageStatus(event.score, config, event.status);
   return (
     <article className="image-card">
       <button
@@ -40,7 +47,7 @@ function Thumbnail({
       <div className="image-card-body">
         <div>
           <strong>{event.device_id}</strong>
-          {event.status && <StatusBadge status={event.status} />}
+          {badgeStatus && <StatusBadge status={badgeStatus} />}
         </div>
         <div className="image-meta">
           <span>
@@ -62,6 +69,7 @@ function Thumbnail({
 }
 export default function RecentAnomalies({
   events,
+  config,
   loading,
   error,
   limit = 8,
@@ -69,6 +77,7 @@ export default function RecentAnomalies({
   emptyDescription = "Images will appear here when a device submits an inspection image.",
 }: {
   events: InspectionImage[];
+  config?: TrendConfig | null;
   loading: boolean;
   error: string;
   limit?: number | null;
@@ -97,6 +106,7 @@ export default function RecentAnomalies({
           images.map((event) => (
             <Thumbnail
               event={event}
+              config={config}
               key={eventKey(event)}
               open={() => setPreview(event)}
             />
@@ -104,7 +114,11 @@ export default function RecentAnomalies({
         )}
       </div>
       {preview && (
-        <ImagePreview event={preview} close={() => setPreview(null)} />
+        <ImagePreview
+          event={preview}
+          config={config}
+          close={() => setPreview(null)}
+        />
       )}
     </>
   );

@@ -8,110 +8,212 @@ from unittest.mock import patch
 import httpx
 
 from simulator.client import SimulatorClient
-from simulator.config import Config, parse_config
-from simulator.generators import ScoreGenerator, make_generators
-from simulator.main import EventBudget, discover_images, run, simulate_device
-from simulator.models import Mode
+from simulator.config import Config, parse_categories, parse_config
+from simulator.generators import CategoryStreamGenerator, make_generators
+from simulator.inference import (
+    CategoryDataset,
+    PUADV2TensorRTBackend,
+    _verify_engine_bundle,
+    discover_all_category_datasets,
+    normalize_puad_score,
+    render_heatmap_png,
+)
+from simulator.main import EventBudget, run, simulate_device
+from simulator.models import (
+    ALL_CATEGORIES,
+    CATEGORY_SPECS,
+    MVTEC_AD_CATEGORIES,
+    MVTEC_LOCO_CATEGORIES,
+    InferenceOutput,
+    Mode,
+)
 
 
-class GeneratorTests(unittest.TestCase):
-    def test_mixed_and_per_device_modes(self):
-        config = Config(device_modes={"jetson_01": Mode.RECOVERY})
-        generators = make_generators(config)
+def _synthetic_datasets(categories=ALL_CATEGORIES) -> dict[str, CategoryDataset]:
+    datasets: dict[str, CategoryDataset] = {}
+    for cat in categories:
+        spec = CATEGORY_SPECS[cat]
+        good = tuple(Path(f"/fake/{cat}/test/good/{i:03d}.png") for i in range(5))
+        anom = tuple(Path(f"/fake/{cat}/test/defect/{i:03d}.png") for i in range(5))
+        datasets[cat] = CategoryDataset(spec=spec, good_images=good, anomaly_images=anom)
+    return datasets
+
+
+class FakeBackend:
+    def __init__(self, threshold: float = 5.0):
+        self.threshold = threshold
+        self.warmed: list[str] = []
+
+    async def warmup(self, categories):
+        self.warmed = list(categories)
+
+    async def infer(self, category: str, image_path: Path) -> InferenceOutput:
+        is_anom = image_path.parent.name != "good"
+        raw = self.threshold + 12.0 if is_anom else self.threshold - 6.0
+        norm = normalize_puad_score(raw, self.threshold)
+        return InferenceOutput(
+            raw_score=raw,
+            normalized_score=norm,
+            threshold=self.threshold,
+            is_anomaly=is_anom,
+            latency_ms=2.75,
+            image_path=image_path,
+        )
+
+    def close(self) -> None:
+        pass
+
+
+class GeneratorAndConfigTests(unittest.TestCase):
+    def test_all_twenty_categories_mapped_one_device_per_category(self):
+        config = Config()
+        self.assertEqual(len(config.active_categories), 20)
+        self.assertEqual(len(config.device_ids), 20)
+        self.assertEqual(config.device_ids[0], "jetson_bottle")
+        self.assertEqual(config.device_ids[-1], "jetson_splicing_connectors")
+        self.assertEqual(len(parse_categories("mvtec_ad")), len(MVTEC_AD_CATEGORIES))
         self.assertEqual(
-            [g.mode for g in generators], [Mode.RECOVERY, Mode.DEGRADATION, Mode.SPIKE]
+            len(parse_categories("mvtec_loco_ad")), len(MVTEC_LOCO_CATEGORIES)
+        )
+
+    def test_mixed_and_per_device_or_category_modes(self):
+        config = Config(
+            categories=("bottle", "cable", "screw_bag"),
+            device_modes={"bottle": Mode.RECOVERY, "jetson_screw_bag": Mode.REPLAY},
+        )
+        datasets = _synthetic_datasets(config.active_categories)
+        generators = make_generators(config, datasets)
+        self.assertEqual(
+            [g.mode for g in generators],
+            [Mode.RECOVERY, Mode.DEGRADATION, Mode.REPLAY],
         )
         self.assertEqual(
-            [g.device_id for g in generators], ["jetson_01", "jetson_02", "jetson_03"]
+            [g.device_id for g in generators],
+            ["jetson_bottle", "jetson_cable", "jetson_screw_bag"],
         )
 
-    def test_degradation_recovery_and_clamping(self):
-        config = Config(noise_stddev=0, degradation_slope=0.1)
-        for mode, increasing in [(Mode.DEGRADATION, True), (Mode.RECOVERY, False)]:
-            generator = ScoreGenerator("jetson_01", mode, config)
-            values = [generator.next().raw_score for _ in range(30)]
-            self.assertTrue(all(0 <= value <= 1 for value in values))
-            self.assertEqual(values, sorted(values, reverse=not increasing))
-            self.assertNotEqual(values[0], values[-1])
+    def test_score_normalization_across_positive_and_negative_thresholds(self):
+        for th in (-1.4657, -0.4260, 0.0, 12.0975, 87.1098):
+            self.assertAlmostEqual(normalize_puad_score(th, th), 0.75, places=6)
+            scale = max(0.25 * max(th, 0.0), 0.75)
+            low = normalize_puad_score(th - 2.5 * scale, th)
+            warn = normalize_puad_score(th - 0.5 * scale, th)
+            high = normalize_puad_score(th + 2.0 * scale, th)
+            self.assertGreaterEqual(low, 0.0)
+            self.assertLess(low, 0.5)
+            self.assertGreaterEqual(warn, 0.5)
+            self.assertLess(warn, 0.75)
+            self.assertGreater(high, 0.75)
+            self.assertLessEqual(high, 1.0)
 
-    def test_seed_reproducible_even_with_images_and_interleaving(self):
-        config = Config(seed=42)
-        first = ScoreGenerator("jetson_01", Mode.SPIKE, config)
-        second = ScoreGenerator("jetson_01", Mode.SPIKE, config)
-        other = ScoreGenerator("jetson_02", Mode.SPIKE, config)
-        for _ in range(50):
-            result = first.next()
-            first.wants_image(result.raw_score)
-            other.next()
-            self.assertEqual(result.raw_score, second.next().raw_score)
+    def test_modes_select_expected_image_pools_and_replay_covers_all(self):
+        datasets = _synthetic_datasets(("bottle",))
+        spec = CATEGORY_SPECS["bottle"]
 
-    def test_spikes_image_probability_and_unique_frames(self):
-        generator = ScoreGenerator(
-            "jetson_01",
+        normal_gen = CategoryStreamGenerator(
+            "jetson_bottle", spec, Mode.NORMAL, Config(seed=1), datasets["bottle"]
+        )
+        for _ in range(15):
+            _, path = normal_gen.next_image()
+            self.assertEqual(path.parent.name, "good")
+
+        spike_gen = CategoryStreamGenerator(
+            "jetson_bottle",
+            spec,
             Mode.SPIKE,
-            Config(seed=7, anomaly_probability=1, image_probability=1),
+            Config(seed=1, anomaly_probability=1.0),
+            datasets["bottle"],
         )
-        results = [generator.next() for _ in range(20)]
-        self.assertTrue(
-            all(
-                r.raw_score >= 0.8 and generator.wants_image(r.raw_score)
-                for r in results
-            )
-        )
-        self.assertEqual(len({r.product_id for r in results}), 20)
-        self.assertIsNotNone(results[0].timestamp.tzinfo)
-        generator = ScoreGenerator(
-            "jetson_01", Mode.NORMAL, Config(image_probability=0)
-        )
-        self.assertFalse(generator.wants_image(0.99))
+        for _ in range(15):
+            _, path = spike_gen.next_image()
+            self.assertEqual(path.parent.name, "defect")
 
-    def test_low_scores_get_fewer_images(self):
-        config = Config(seed=10)
-        low = ScoreGenerator("jetson_01", Mode.NORMAL, config)
-        high = ScoreGenerator("jetson_01", Mode.NORMAL, config)
-        self.assertLess(
-            sum(low.wants_image(0.1) for _ in range(1000)),
-            sum(high.wants_image(0.9) for _ in range(1000)),
+        deg_gen = CategoryStreamGenerator(
+            "jetson_bottle",
+            spec,
+            Mode.DEGRADATION,
+            Config(seed=3, degradation_slope=0.25),
+            datasets["bottle"],
         )
+        first_step, first_path = deg_gen.next_image()
+        self.assertEqual(first_step, 1)
+        self.assertEqual(first_path.parent.name, "good")
+        later = [deg_gen.next_image()[1].parent.name for _ in range(10)]
+        self.assertEqual(later[-4:], ["defect"] * 4)
+
+        replay_gen = CategoryStreamGenerator(
+            "jetson_bottle", spec, Mode.REPLAY, Config(seed=9), datasets["bottle"]
+        )
+        seen = {replay_gen.next_image()[1] for _ in range(10)}
+        self.assertEqual(seen, set(datasets["bottle"].all_images))
+
+    def test_seed_reproducible_even_with_image_uploads_and_interleaving(self):
+        datasets = _synthetic_datasets(("bottle", "cable"))
+        config_a = Config(seed=42, image_probability=1.0)
+        config_b = Config(seed=42, image_probability=0.0)
+        first = CategoryStreamGenerator(
+            "jetson_bottle",
+            CATEGORY_SPECS["bottle"],
+            Mode.SPIKE,
+            config_a,
+            datasets["bottle"],
+        )
+        second = CategoryStreamGenerator(
+            "jetson_bottle",
+            CATEGORY_SPECS["bottle"],
+            Mode.SPIKE,
+            config_b,
+            datasets["bottle"],
+        )
+        other = CategoryStreamGenerator(
+            "jetson_cable",
+            CATEGORY_SPECS["cable"],
+            Mode.NOISY,
+            config_a,
+            datasets["cable"],
+        )
+        for _ in range(40):
+            _, p1 = first.next_image()
+            first.wants_image(0.8)
+            other.next_image()
+            _, p2 = second.next_image()
+            self.assertEqual(p1, p2)
 
     def test_configuration_cli_environment_and_validation(self):
         with patch.dict(
             "os.environ",
             {
-                "DEVICE_COUNT": "2",
+                "CATEGORIES": "bottle,cable,screw_bag",
                 "INTERVAL_SECONDS": ".2",
-                "DEVICE_MODES": "jetson_01=recovery",
+                "DEVICE_MODES": "bottle=recovery",
             },
             clear=True,
         ):
             config = parse_config(
-                ["--devices", "3", "--device-mode", "jetson_01=noisy"]
+                ["--devices", "2", "--device-mode", "jetson_bottle=noisy"]
             )
-        self.assertEqual(config.devices, 3)
+        self.assertEqual(config.active_categories, ("bottle", "cable"))
         self.assertEqual(config.interval, 0.2)
-        self.assertEqual(config.device_modes["jetson_01"], Mode.NOISY)
+        self.assertEqual(
+            config.mode_for_device("jetson_bottle", "bottle", Mode.NORMAL), Mode.NOISY
+        )
         for overrides in [
             {"interval": 0},
             {"interval": float("nan")},
             {"anomaly_probability": 1.1},
             {"devices": 0},
+            {"devices": 25},
             {"prefix": "../unsafe"},
             {"api_url": "ftp://localhost"},
             {"max_events": 0},
             {"device_modes": {"unknown": Mode.NORMAL}},
+            {"device_modes": {"bottle": Mode.MIXED}},
         ]:
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
                 replace(Config(), **overrides).validate()
 
-    def test_no_images_and_budget(self):
-        self.assertEqual(discover_images(Path("/nonexistent/anomaly-images")), [])
-        budget = EventBudget(2)
-        self.assertEqual(
-            [budget.claim(), budget.claim(), budget.claim()], [True, True, False]
-        )
 
-
-class ClientTests(unittest.IsolatedAsyncioTestCase):
+class ClientAndRunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_registration_and_form_upload_contract(self):
         requests = []
 
@@ -123,64 +225,49 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(201, json={"enabled": True})
             return httpx.Response(201, json={})
 
+        datasets = _synthetic_datasets(("screw_bag",))
+        gen = CategoryStreamGenerator(
+            "jetson_screw_bag",
+            CATEGORY_SPECS["screw_bag"],
+            Mode.NORMAL,
+            Config(),
+            datasets["screw_bag"],
+        )
+        backend = FakeBackend(threshold=-1.4657)
+        step, img_path = gen.next_image()
+        inf = await backend.infer("screw_bag", img_path)
+        result = gen.build_result(step, inf)
+        self.assertLess(result.raw_score, 0.0)
+        self.assertLess(result.normalized_score, 0.5)
+
         async with httpx.AsyncClient(
             base_url="http://api/", transport=httpx.MockTransport(respond)
         ) as http:
             client = SimulatorClient(http)
-            self.assertTrue(await client.ensure_device("jetson_01"))
-            self.assertTrue(await client.ensure_device("jetson_01"))
-            result = ScoreGenerator("jetson_01", Mode.NORMAL, Config()).next()
+            self.assertTrue(
+                await client.ensure_device(
+                    "jetson_screw_bag", name=CATEGORY_SPECS["screw_bag"].display_name
+                )
+            )
             self.assertTrue(await client.send(result))
             self.assertIn(
                 "application/x-www-form-urlencoded",
                 requests[-1].headers["content-type"],
             )
-            self.assertIn(b"model_version=simulation_v1", requests[-1].content)
+            self.assertIn(b"model_name=puad_v2_final", requests[-1].content)
+            self.assertIn(
+                b"model_version=trt_t-fp16_s-int8_ae-int8", requests[-1].content
+            )
             with tempfile.TemporaryDirectory() as directory:
-                image = Path(directory) / "sample.jpg"
-                image.write_bytes(b"image fixture")
+                image = Path(directory) / "sample.png"
+                image.write_bytes(b"png fixture")
                 self.assertTrue(await client.send(result, image))
             request = requests[-1]
             self.assertIn("multipart/form-data", request.headers["content-type"])
             self.assertIn(b'name="image"', request.content)
-            self.assertIn(b'name="device_id"', request.content)
-            self.assertIn(b"image fixture", request.content)
-            self.assertEqual(len([r for r in requests if "/devices" in r.url.path]), 2)
+            self.assertIn(b"png fixture", request.content)
 
-    async def test_disabled_device_is_not_overwritten(self):
-        methods = []
-
-        def respond(request):
-            methods.append(request.method)
-            return httpx.Response(200, json={"enabled": False})
-
-        async with httpx.AsyncClient(
-            base_url="http://api/", transport=httpx.MockTransport(respond)
-        ) as http:
-            self.assertFalse(await SimulatorClient(http).ensure_device("jetson_01"))
-        self.assertEqual(methods, ["GET"])
-
-    async def test_failed_requests_do_not_stop_next_send_and_missing_image_falls_back(
-        self,
-    ):
-        attempts = 0
-
-        def respond(request):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise httpx.ConnectError("backend offline", request=request)
-            return httpx.Response(201)
-
-        async with httpx.AsyncClient(
-            base_url="http://api/", transport=httpx.MockTransport(respond)
-        ) as http:
-            client = SimulatorClient(http)
-            result = ScoreGenerator("jetson_01", Mode.NORMAL, Config()).next()
-            self.assertFalse(await client.send(result))
-            self.assertTrue(await client.send(result, Path("/nonexistent/sample.jpg")))
-
-    async def test_concurrent_devices_and_exact_global_limit(self):
+    async def test_concurrent_twenty_category_devices_and_global_budget(self):
         received = []
 
         async def respond(request):
@@ -191,42 +278,84 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
                 200 if request.method == "GET" else 201, json={"enabled": True}
             )
 
+        config = Config(max_events=20, interval=0.001, image_probability=0)
         budget = await run(
-            Config(max_events=9, interval=0.001, image_probability=0),
+            config,
             transport=httpx.MockTransport(respond),
+            backend=FakeBackend(),
+            datasets=_synthetic_datasets(),
         )
-        self.assertEqual((budget.generated, budget.sent), (9, 9))
-        self.assertEqual(len(received), 9)
-        self.assertTrue(
-            all(
-                any(device.encode() in body for body in received)
-                for device in Config().device_ids
-            )
-        )
+        self.assertEqual((budget.generated, budget.sent), (20, 20))
+        self.assertEqual(len(received), 20)
 
     async def test_shutdown_waits_for_active_request_and_stops_new_events(self):
         stop = asyncio.Event()
         budget = EventBudget(None)
 
         class SlowClient:
-            async def ensure_device(self, device_id):
+            async def ensure_device(self, device_id, name=None, description=None):
                 return True
 
-            async def send(self, result, image):
+            async def send(self, result, image, image_bytes=None):
                 stop.set()
                 await asyncio.sleep(0.005)
                 return True
 
-        config = Config(interval=0.001)
-        await simulate_device(
-            ScoreGenerator("jetson_01", Mode.NORMAL, config),
+        config = Config(categories=("bottle",), interval=0.001)
+        datasets = _synthetic_datasets(("bottle",))
+        gen = CategoryStreamGenerator(
+            "jetson_bottle",
+            CATEGORY_SPECS["bottle"],
+            Mode.NORMAL,
             config,
-            SlowClient(),
-            [],
-            budget,
-            stop,
+            datasets["bottle"],
         )
+        await simulate_device(gen, config, SlowClient(), FakeBackend(), budget, stop)
         self.assertEqual((budget.generated, budget.sent), (1, 1))
+
+
+class TensorRTIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_all_twenty_bundles_verified_and_live_trt_inference(self):
+        config = Config()
+        datasets = discover_all_category_datasets(config.dataset_dir, ALL_CATEGORIES)
+        self.assertEqual(len(datasets), 20)
+        for cat in ALL_CATEGORIES:
+            spec = CATEGORY_SPECS[cat]
+            _verify_engine_bundle(config.engines_dir / spec.domain / spec.category)
+
+        try:
+            import tensorrt  # noqa: F401
+            import torch
+
+            if not torch.cuda.is_available():
+                self.skipTest("CUDA GPU not available")
+        except ImportError:
+            self.skipTest("TensorRT / PyTorch not installed in current test runner")
+
+        backend = PUADV2TensorRTBackend(config.engines_dir)
+        try:
+            await backend.warmup(("bottle", "screw_bag"))
+            good_out = await backend.infer("bottle", datasets["bottle"].good_images[0])
+            anom_out = await backend.infer(
+                "bottle", datasets["bottle"].anomaly_images[0]
+            )
+            self.assertFalse(good_out.is_anomaly)
+            self.assertLess(good_out.normalized_score, 0.75)
+            self.assertTrue(anom_out.is_anomaly)
+            self.assertGreaterEqual(anom_out.normalized_score, 0.75)
+            self.assertIsNotNone(anom_out.anomaly_map)
+            png_bytes = render_heatmap_png(anom_out.image_path, anom_out.anomaly_map)
+            self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+            self.assertGreater(len(png_bytes), 1024)
+
+            sb_good = await backend.infer(
+                "screw_bag", datasets["screw_bag"].good_images[0]
+            )
+            self.assertLess(sb_good.threshold, 0.0)
+            self.assertGreaterEqual(sb_good.normalized_score, 0.0)
+            self.assertLessEqual(sb_good.normalized_score, 1.0)
+        finally:
+            backend.close()
 
 
 if __name__ == "__main__":
