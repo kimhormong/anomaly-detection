@@ -48,6 +48,32 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe("live stream lifecycle", () => {
+  it("hands alert messages to their own callback instead of counting them as malformed", () => {
+    const onEvent = vi.fn(),
+      onResync = vi.fn(),
+      onMessage = vi.fn();
+    const hook = renderHook(() =>
+      useAnomalyWebSocket(onEvent, onResync, onMessage),
+    );
+    const socket = FakeSocket.instances[0];
+    act(() => socket.onopen?.());
+    act(() => socket.message({ type: "alert", id: "x", kind: "stale" }));
+    act(() => socket.message({ type: "alerts_changed" }));
+    expect(onMessage).toHaveBeenCalledTimes(2);
+    expect(onMessage.mock.calls[0][0]).toMatchObject({
+      type: "alert",
+      id: "x",
+    });
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(hook.result.current.malformedCount).toBe(0);
+    // Pages that don't pass a callback still don't count them as malformed.
+    const quiet = renderHook(() => useAnomalyWebSocket(onEvent, onResync));
+    const second = FakeSocket.instances[1];
+    act(() => second.onopen?.());
+    act(() => second.message({ type: "alert", id: "y" }));
+    expect(quiet.result.current.malformedCount).toBe(0);
+  });
+
   it("uses the configured WS endpoint, requests REST resync, and accepts the actual backend envelope", () => {
     const onEvent = vi.fn(),
       onResync = vi.fn();

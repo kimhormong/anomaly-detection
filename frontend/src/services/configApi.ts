@@ -10,6 +10,9 @@ export const getTrendConfig = (deviceId: string, signal?: AbortSignal) =>
     `${endpoints.trendConfig}/${encodeURIComponent(deviceId)}`,
     { signal },
   );
+/** All stored configurations: device overrides plus the "default" entry. */
+export const getTrendConfigs = (signal?: AbortSignal) =>
+  apiRequest<TrendConfig[]>(endpoints.trendConfig, { signal });
 export const updateTrendConfig = (
   deviceId: string,
   value: TrendConfigInput,

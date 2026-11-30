@@ -53,7 +53,7 @@ class Config:
     interval: float = 1.0
     mode: Mode = Mode.MIXED
     anomaly_probability: float = 0.15
-    image_probability: float = 0.50
+    image_probability: float = 1.0
     seed: int | None = None
     max_events: int | None = None
     degradation_slope: float = 0.02
@@ -63,6 +63,13 @@ class Config:
     engines_dir: Path = DEFAULT_ENGINES_DIR
     dataset_dir: Path = DEFAULT_DATASET_DIR
     device_modes: dict[str, Mode] = field(default_factory=dict)
+    backend: str = "tensorrt"
+
+    @property
+    def backend_label(self) -> str:
+        if self.backend == "onnx":
+            return "ONNX Runtime (CPU)"
+        return "TensorRT (Teacher FP16, Student INT8, AutoEncoder INT8)"
 
     @property
     def active_categories(self) -> tuple[str, ...]:
@@ -92,6 +99,8 @@ class Config:
         return default
 
     def validate(self) -> None:
+        if self.backend not in {"tensorrt", "onnx"}:
+            raise ValueError("backend must be 'tensorrt' or 'onnx'")
         url = urlsplit(self.api_url)
         if (
             url.scheme not in {"http", "https"}
@@ -159,13 +168,16 @@ class Config:
 
 def parse_config(argv: list[str] | None = None) -> Config:
     parser = argparse.ArgumentParser(
-        description=(
-            "Run PUAD v2 Final TensorRT inference (Teacher FP16, Student INT8, "
-            "AutoEncoder INT8) across dataset categories and stream to FastAPI."
-        )
+        description="Run PUAD v2 Final inference across dataset categories and stream to FastAPI."
     )
     parser.add_argument(
         "--api-url", default=os.getenv("API_URL", "http://localhost:8000")
+    )
+    parser.add_argument(
+        "--backend",
+        choices=("tensorrt", "onnx"),
+        default="tensorrt",
+        help="TensorRT on NVIDIA CUDA (default) or ONNX Runtime on CPU",
     )
     parser.add_argument(
         "--categories",
@@ -195,7 +207,7 @@ def parse_config(argv: list[str] | None = None) -> Config:
     parser.add_argument(
         "--image-probability",
         type=float,
-        default=os.getenv("IMAGE_UPLOAD_PROBABILITY", "0.50"),
+        default=os.getenv("IMAGE_UPLOAD_PROBABILITY", "1.0"),
     )
     parser.add_argument("--seed", type=int, default=os.getenv("RANDOM_SEED"))
     parser.add_argument("--max-events", type=int, default=os.getenv("MAX_EVENTS"))
@@ -221,6 +233,7 @@ def parse_config(argv: list[str] | None = None) -> Config:
         "--engines-dir",
         type=Path,
         default=os.getenv("ENGINES_DIR", str(DEFAULT_ENGINES_DIR)),
+        help="Root of the category model bundles",
     )
     parser.add_argument(
         "--dataset-dir",

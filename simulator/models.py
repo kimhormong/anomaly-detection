@@ -31,6 +31,7 @@ MVTEC_LOCO_CATEGORIES: tuple[str, ...] = (
 )
 
 ALL_CATEGORIES: tuple[str, ...] = MVTEC_AD_CATEGORIES + MVTEC_LOCO_CATEGORIES
+TENSORRT_MODEL_VERSION = "trt_t-fp16_s-int8_ae-int8"
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,7 @@ class InferenceOutput:
     latency_ms: float
     image_path: Path
     anomaly_map: Any | None = None
+    model_version: str = TENSORRT_MODEL_VERSION
 
 
 @dataclass(frozen=True)
@@ -102,7 +104,7 @@ class AnomalyResult:
     normalized_score: float
     latency_ms: float
     model_name: str = "puad_v2_final"
-    model_version: str = "trt_t-fp16_s-int8_ae-int8"
+    model_version: str = TENSORRT_MODEL_VERSION
     image_path: Path | None = None
 
     def form_fields(self) -> dict[str, str]:

@@ -20,6 +20,8 @@ import type { TrendConfig } from "../types/config";
 import DeviceSelector from "../components/DeviceSelector";
 import RecentAnomalies from "../components/RecentAnomalies";
 import { Icon } from "../components/Icon";
+import Pagination from "../components/Pagination";
+import DeviceViewToggle from "../components/DeviceViewToggle";
 
 export default function DeviceImagesPage() {
   const { deviceId = "" } = useParams();
@@ -117,7 +119,7 @@ export default function DeviceImagesPage() {
 
   return (
     <>
-      <Link className="gallery-back-link" to="/">
+      <Link className="gallery-back-link" to="/dashboard">
         <Icon name="chevron" size={16} />
         Back to dashboard
       </Link>
@@ -129,16 +131,19 @@ export default function DeviceImagesPage() {
         </div>
       </div>
       <div className="filter-bar">
-        <DeviceSelector
-          devices={devices}
-          value={deviceId}
-          onChange={(id) =>
-            navigate(
-              `/devices/${encodeURIComponent(id)}/images?sort=${sortOrder}`,
-            )
-          }
-          loading={devicesLoading}
-        />
+        <div className="device-filter-group">
+          <DeviceSelector
+            devices={devices}
+            value={deviceId}
+            onChange={(id) =>
+              navigate(
+                `/devices/${encodeURIComponent(id)}/images?sort=${sortOrder}`,
+              )
+            }
+            loading={devicesLoading}
+          />
+          <DeviceViewToggle deviceId={deviceId} current="images" />
+        </div>
         <button
           type="button"
           className="button button-secondary"
@@ -209,62 +214,21 @@ export default function DeviceImagesPage() {
               : "Uploaded inspection images will appear here. Use Refresh images to check for new uploads."
           }
         />
-        <div className="archive-pagination" ref={pagination}>
-          <span aria-live="polite">
-            {loading
+        <Pagination
+          ref={pagination}
+          pageNumber={pageNumber}
+          totalPages={totalPages}
+          loading={loading}
+          label="Image pages"
+          onPage={goToPage}
+          summary={
+            loading
               ? `Loading page ${pageNumber}…`
               : items.length
                 ? `Images ${((pageNumber - 1) * IMAGE_PAGE_SIZE + 1).toLocaleString()}–${((pageNumber - 1) * IMAGE_PAGE_SIZE + items.length).toLocaleString()} of ${total.toLocaleString()}`
-                : `${total.toLocaleString()} images`}
-          </span>
-          <nav className="archive-page-controls" aria-label="Image pages">
-            <button
-              type="button"
-              className="button button-secondary"
-              disabled={loading || pageNumber <= 1}
-              onClick={() => goToPage(pageNumber - 1)}
-            >
-              Previous
-            </button>
-            {Array.from(
-              new Set(
-                [
-                  1,
-                  ...Array.from({ length: 5 }, (_, i) => pageNumber + i - 2),
-                  totalPages,
-                ].filter(
-                  (page) => page >= 1 && page <= Math.max(1, totalPages),
-                ),
-              ),
-            )
-              .sort((a, b) => a - b)
-              .map((page, index, pages) => (
-                <span className="page-number-group" key={page}>
-                  {index > 0 && page - pages[index - 1] > 1 && (
-                    <span className="page-ellipsis">…</span>
-                  )}
-                  <button
-                    type="button"
-                    className={`button ${page === pageNumber ? "button-primary" : "button-secondary"} page-number`}
-                    aria-label={`Page ${page}`}
-                    aria-current={page === pageNumber ? "page" : undefined}
-                    disabled={loading}
-                    onClick={() => goToPage(page)}
-                  >
-                    {page}
-                  </button>
-                </span>
-              ))}
-            <button
-              type="button"
-              className="button button-secondary"
-              disabled={loading || pageNumber >= totalPages}
-              onClick={() => goToPage(pageNumber + 1)}
-            >
-              Next
-            </button>
-          </nav>
-        </div>
+                : `${total.toLocaleString()} images`
+          }
+        />
       </section>
     </>
   );

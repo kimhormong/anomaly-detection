@@ -16,7 +16,12 @@ from typing import Protocol
 import numpy as np
 from PIL import Image
 
-from simulator.models import CATEGORY_SPECS, CategorySpec, InferenceOutput
+from simulator.models import (
+    CATEGORY_SPECS,
+    TENSORRT_MODEL_VERSION,
+    CategorySpec,
+    InferenceOutput,
+)
 
 logger = logging.getLogger("simulator")
 
@@ -185,12 +190,14 @@ def _verify_engine_bundle(engine_dir: Path) -> None:
             )
 
 
-class PUADV2TensorRTBackend:
-    """Runs PUAD v2 Final (FP16 Teacher + INT8 Student + INT8 AutoEncoder) on a dedicated CUDA thread."""
+class PUADV2Backend:
+    """Runs PUAD v2 Final inference on a dedicated thread."""
 
-    def __init__(self, engines_root: Path) -> None:
+    def __init__(self, engines_root: Path, runtime: str = "tensorrt") -> None:
         self.engines_root = engines_root
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="puad_v2_trt")
+        self._runtime = runtime
+        self._device = "cpu" if runtime == "onnx" else "cuda"
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="puad_v2")
         self._models: dict[str, object] = {}
         self._thresholds: dict[str, float] = {}
         self._transform = None
@@ -210,6 +217,13 @@ class PUADV2TensorRTBackend:
             load_tensorrt_efficient_ad,
         )
 
+        if self._runtime == "onnx":
+            from simulator.onnx_backend import load_onnx_efficient_ad
+
+            load_model = load_onnx_efficient_ad
+        else:
+            load_model = load_tensorrt_efficient_ad
+
         self._torch = torch
         self._F = F
         self._transform = T.Compose(
@@ -221,17 +235,17 @@ class PUADV2TensorRTBackend:
         )
 
         t0 = time.perf_counter()
-        dummy = torch.zeros((1, 3, 256, 256), device="cuda")
+        dummy = torch.zeros((1, 3, 256, 256), device=self._device)
         for category in categories:
             if category in self._models:
                 continue
             spec = CATEGORY_SPECS[category]
             engine_dir = self.engines_root / spec.domain / spec.category
-            _verify_engine_bundle(engine_dir)
+            if self._runtime == "tensorrt":
+                _verify_engine_bundle(engine_dir)
 
-            trt_model = load_tensorrt_efficient_ad(engine_dir)
             puad = PUADV2TensorRT(calibration_source="validation")
-            puad.load_efficient_ad(trt_model)
+            puad.load_efficient_ad(load_model(engine_dir))
             puad.load_cue_stats(engine_dir / "cue_stats.pt")
             _ = puad.test(dummy)
 
@@ -242,17 +256,18 @@ class PUADV2TensorRTBackend:
                 else 0.0
             )
 
-        torch.cuda.synchronize()
+        if self._device == "cuda":
+            torch.cuda.synchronize()
         elapsed = time.perf_counter() - t0
         logger.info(
-            "Loaded PUAD v2 Final TensorRT engines (Teacher=FP16, Student=INT8, AutoEncoder=INT8) "
-            "for %d categories in %.2fs",
+            "Loaded PUAD v2 Final (%s) for %d categories in %.2fs",
+            self._runtime,
             len(categories),
             elapsed,
         )
 
     def _forward_with_map(self, puad, batch) -> tuple[float, np.ndarray]:
-        """Single TensorRT pass returning both the 4-cue raw_score and 256x256 anomaly_map."""
+        """Return the 4-cue raw score and 256x256 anomaly map in a single pass."""
         torch = self._torch
         F = self._F
         model = puad.efficient_ad_inference
@@ -331,12 +346,14 @@ class PUADV2TensorRTBackend:
 
         with Image.open(image_path) as img:
             rgb = img.convert("RGB")
-        tensor = self._transform(rgb).unsqueeze(0).cuda()
-        torch.cuda.synchronize()
+        tensor = self._transform(rgb).unsqueeze(0).to(self._device)
+        if self._device == "cuda":
+            torch.cuda.synchronize()
 
         t0 = time.perf_counter()
         raw_score, amap_np = self._forward_with_map(puad, tensor)
-        torch.cuda.synchronize()
+        if self._device == "cuda":
+            torch.cuda.synchronize()
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
         normalized_score = normalize_puad_score(raw_score, threshold)
@@ -348,6 +365,7 @@ class PUADV2TensorRTBackend:
             latency_ms=round(latency_ms, 2),
             image_path=image_path,
             anomaly_map=amap_np,
+            model_version="onnx-cpu" if self._runtime == "onnx" else TENSORRT_MODEL_VERSION,
         )
 
     async def warmup(self, categories: Sequence[str]) -> None:
@@ -363,3 +381,6 @@ class PUADV2TensorRTBackend:
     def close(self) -> None:
         self._models.clear()
         self._executor.shutdown(wait=True)
+
+
+PUADV2TensorRTBackend = PUADV2Backend
