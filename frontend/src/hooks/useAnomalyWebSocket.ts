@@ -2,14 +2,22 @@ import { useEffect, useRef, useState } from "react";
 import { endpoints } from "../config/api";
 import { isAnomalyEvent, type AnomalyEvent } from "../types/anomaly";
 export type ConnectionState = "connecting" | "connected" | "reconnecting";
+// Live messages that aren't measurements. Pages that don't care ignore them.
+export type StreamMessage = { type: "alert" | "alerts_changed" } & Record<
+  string,
+  unknown
+>;
+const otherTypes = new Set(["alert", "alerts_changed"]);
+
 export function useAnomalyWebSocket(
   onEvent: (event: AnomalyEvent) => void,
   onResync: () => void,
+  onMessage?: (message: StreamMessage) => void,
 ) {
-  const callbacks = useRef({ onEvent, onResync });
+  const callbacks = useRef({ onEvent, onResync, onMessage });
   useEffect(() => {
-    callbacks.current = { onEvent, onResync };
-  }, [onEvent, onResync]);
+    callbacks.current = { onEvent, onResync, onMessage };
+  }, [onEvent, onResync, onMessage]);
   const [connection, setConnection] = useState<ConnectionState>("connecting");
   const [malformedCount, setMalformedCount] = useState(0);
   useEffect(() => {
@@ -52,6 +60,15 @@ export function useAnomalyWebSocket(
             data.type === "resync_required"
           ) {
             callbacks.current.onResync();
+            return;
+          }
+          if (
+            data &&
+            typeof data === "object" &&
+            "type" in data &&
+            otherTypes.has(String(data.type))
+          ) {
+            callbacks.current.onMessage?.(data as StreamMessage);
             return;
           }
           if (!isAnomalyEvent(data)) {

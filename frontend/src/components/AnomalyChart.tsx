@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTheme } from "../hooks/useTheme";
 import ReactECharts from "echarts-for-react/lib/core";
 import * as echarts from "echarts/core";
@@ -36,17 +37,21 @@ export default function AnomalyChart({
   config,
   start,
   end,
+  toolbarTarget,
 }: {
   events: AnomalyEvent[];
   config: TrendConfig | null;
   start: number;
   end: number;
+  /** Element (e.g. the panel header) where the view controls are rendered. */
+  toolbarTarget?: HTMLElement | null;
 }) {
   const { colors } = useTheme();
   const chart = useRef<ReactECharts>(null);
   const [expanded, setExpanded] = useState(false);
   const [evenSpacing, setEvenSpacing] = useState(true);
   const [autoFollow, setAutoFollow] = useState(true);
+  const [fullView, setFullView] = useState(false);
 
   const zoomWindow = useMemo(() => {
     if (!autoFollow || !events.length) return null;
@@ -97,9 +102,10 @@ export default function AnomalyChart({
       animation: false,
       textStyle: { color: colors.text, fontSize: 13 },
       color: [colors.accent, colors.average],
+      // Right-aligned so it never covers the "Score" axis title at top left.
       legend: {
-        top: 6,
-        left: 48,
+        top: 4,
+        right: 36,
         textStyle: { color: colors.muted, fontSize: 13 },
         itemGap: 24,
         data: ["Anomaly score", "Moving average"],
@@ -128,7 +134,7 @@ export default function AnomalyChart({
         valueFormatter: (value) =>
           typeof value === "number" ? value.toFixed(4) : String(value),
       },
-      grid: { left: 58, right: 42, top: 55, bottom: 112 },
+      grid: { left: 52, right: 36, top: 40, bottom: 76 },
       xAxis: evenSpacing
         ? {
             type: "category",
@@ -178,10 +184,10 @@ export default function AnomalyChart({
           id: "trend-overview",
           type: "slider",
           filterMode: "none",
-          height: 48,
-          bottom: 18,
-          left: 58,
-          right: 42,
+          height: 30,
+          bottom: 12,
+          left: 52,
+          right: 36,
           borderColor: colors.border,
           fillerColor: colors.chartSelection,
           backgroundColor: colors.subtle,
@@ -248,7 +254,7 @@ export default function AnomalyChart({
                 symbol: "none",
                 label: {
                   position: "insideEndTop",
-                  formatter: "{b}: {c}",
+                  formatter: "{b} {c}",
                   fontSize: 12,
                   color: colors.muted,
                 },
@@ -259,7 +265,7 @@ export default function AnomalyChart({
                     lineStyle: { color: colors.amber, type: "dashed" },
                   },
                   {
-                    name: "NG (Not Good)",
+                    name: "NG",
                     yAxis: config.critical_threshold,
                     lineStyle: { color: colors.red, type: "dashed" },
                   },
@@ -283,6 +289,7 @@ export default function AnomalyChart({
 
   function fullRange() {
     setAutoFollow(false);
+    setFullView(true);
     chart.current
       ?.getEchartsInstance()
       .dispatchAction({ type: "dataZoom", start: 0, end: 100 });
@@ -290,6 +297,7 @@ export default function AnomalyChart({
   function fitData() {
     if (!events.length) return;
     setAutoFollow(true);
+    setFullView(false);
     if (evenSpacing) {
       chart.current?.getEchartsInstance().dispatchAction({
         type: "dataZoom",
@@ -314,48 +322,64 @@ export default function AnomalyChart({
   }
   return (
     <div className="score-chart">
-      <div className="chart-tools">
-        <span>
-          Scroll on the chart or drag the overview slider below to inspect
-          samples.
-        </span>
-        <div>
-          <button
-            type="button"
-            className="button button-secondary"
-            aria-pressed={evenSpacing}
-            onClick={() => {
-              setEvenSpacing((value) => !value);
-              setAutoFollow(true);
-            }}
-          >
-            {evenSpacing ? "Time axis" : "Even spacing"}
-          </button>
-          <button
-            type="button"
-            className="button button-secondary"
-            disabled={!events.length}
-            onClick={fitData}
-          >
-            Latest samples
-          </button>
-          <button
-            type="button"
-            className="button button-secondary"
-            onClick={fullRange}
-          >
-            Full range
-          </button>
-          <button
-            type="button"
-            className="button button-secondary"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            {expanded ? "Collapse chart" : "Expand chart"}
-          </button>
-        </div>
-      </div>
+      {toolbarTarget &&
+        createPortal(
+          <div className="chart-toolbar" role="toolbar" aria-label="Chart view">
+            <div
+              className="segmented"
+              role="group"
+              aria-label="Visible window"
+              title="Scroll on the chart or drag the slider below to zoom"
+            >
+              <button
+                type="button"
+                aria-pressed={autoFollow}
+                disabled={!events.length}
+                onClick={fitData}
+              >
+                Latest
+              </button>
+              <button
+                type="button"
+                aria-pressed={!autoFollow && fullView}
+                onClick={fullRange}
+              >
+                Full range
+              </button>
+            </div>
+            <div className="segmented" role="group" aria-label="X axis">
+              <button
+                type="button"
+                aria-pressed={evenSpacing}
+                onClick={() => {
+                  setEvenSpacing(true);
+                  setAutoFollow(true);
+                }}
+              >
+                Samples
+              </button>
+              <button
+                type="button"
+                aria-pressed={!evenSpacing}
+                onClick={() => {
+                  setEvenSpacing(false);
+                  setAutoFollow(true);
+                }}
+              >
+                Time
+              </button>
+            </div>
+            <button
+              type="button"
+              className="button button-secondary chart-expand"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? "Collapse" : "Expand"}
+            </button>
+          </div>,
+          toolbarTarget,
+        )}
       <ReactECharts
         key={evenSpacing ? "even" : "time"}
         ref={chart}
@@ -365,20 +389,14 @@ export default function AnomalyChart({
           datazoom: (params: unknown) => {
             if (params && typeof params === "object" && "batch" in params) {
               setAutoFollow(false);
+              setFullView(false);
             }
           },
         }}
         replaceMerge={["series", "xAxis"]}
-        style={{ height: expanded ? 680 : 480, width: "100%" }}
+        style={{ height: expanded ? 640 : 340, width: "100%" }}
         opts={{ renderer: "canvas" }}
       />
-      <div className="chart-range-caption">
-        <time>{new Date(start).toLocaleString()}</time>
-        <span>
-          {evenSpacing ? "Evenly spaced samples" : "Selected-range overview"}
-        </span>
-        <time>{new Date(end).toLocaleString()}</time>
-      </div>
     </div>
   );
 }

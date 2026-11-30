@@ -121,14 +121,14 @@ class CategoryStreamGenerator:
             raw_score=output.raw_score,
             normalized_score=output.normalized_score,
             latency_ms=output.latency_ms,
+            model_version=output.model_version,
             image_path=output.image_path,
         )
 
     def wants_image(self, normalized_score: float) -> bool:
-        probability = self.config.image_probability * (
-            1.0 if normalized_score >= 0.5 else 0.1
-        )
-        return self.image_random.random() < probability
+        # Every score gets the same chance, so the default of 1.0 attaches a heatmap
+        # to every inspection result. The draw always happens to keep seeded runs stable.
+        return self.image_random.random() < self.config.image_probability
 
 
 def make_generators(

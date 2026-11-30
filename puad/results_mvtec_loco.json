@@ -1,0 +1,132 @@
+{
+  "breakfast_box": {
+    "category": "breakfast_box",
+    "auroc": 0.8707355774679815,
+    "by_anomaly": {
+      "logical_anomalies": 0.9108197495865816,
+      "structural_anomalies": 0.833769063180828
+    },
+    "efficient_ad_image_auroc": 0.837470248214893,
+    "efficient_ad_by_anomaly": {
+      "logical_anomalies": 0.8282541932435625,
+      "structural_anomalies": 0.8459694989106753
+    },
+    "f1_max": 0.856269113100016,
+    "threshold": 0.45542407035827637,
+    "fp": 14,
+    "fn": 33,
+    "tp": 140,
+    "tn": 88,
+    "normal": 102,
+    "defects": 173,
+    "fpr": 13.725490196078432,
+    "fnr": 19.07514450867052,
+    "total_error": 47,
+    "total_images": 275,
+    "elapsed_sec": 49.142152070999146
+  },
+  "juice_bottle": {
+    "category": "juice_bottle",
+    "auroc": 0.9968445726649838,
+    "by_anomaly": {
+      "logical_anomalies": 0.997902307461792,
+      "structural_anomalies": 0.9952467179719331
+    },
+    "efficient_ad_image_auroc": 0.9789938694554634,
+    "efficient_ad_by_anomaly": {
+      "logical_anomalies": 0.9659874138447707,
+      "structural_anomalies": 0.9986419194205522
+    },
+    "f1_max": 0.9872881355432204,
+    "threshold": 3.240111827850342,
+    "fp": 3,
+    "fn": 3,
+    "tp": 233,
+    "tn": 91,
+    "normal": 94,
+    "defects": 236,
+    "fpr": 3.1914893617021276,
+    "fnr": 1.2711864406779663,
+    "total_error": 6,
+    "total_images": 330,
+    "elapsed_sec": 38.24585032463074
+  },
+  "pushpins": {
+    "category": "pushpins",
+    "auroc": 0.9802409841590833,
+    "by_anomaly": {
+      "logical_anomalies": 0.9743589743589745,
+      "structural_anomalies": 0.9868491680085882
+    },
+    "efficient_ad_image_auroc": 0.96840242669363,
+    "efficient_ad_by_anomaly": {
+      "logical_anomalies": 0.975394171046345,
+      "structural_anomalies": 0.9605475040257649
+    },
+    "f1_max": 0.9376854598906743,
+    "threshold": 4.744572639465332,
+    "fp": 7,
+    "fn": 14,
+    "tp": 158,
+    "tn": 131,
+    "normal": 138,
+    "defects": 172,
+    "fpr": 5.072463768115942,
+    "fnr": 8.13953488372093,
+    "total_error": 21,
+    "total_images": 310,
+    "elapsed_sec": 43.1286997795105
+  },
+  "screw_bag": {
+    "category": "screw_bag",
+    "auroc": 0.8435511640092821,
+    "by_anomaly": {
+      "logical_anomalies": 0.7944238363048941,
+      "structural_anomalies": 0.9256297481007598
+    },
+    "efficient_ad_image_auroc": 0.712815330488809,
+    "efficient_ad_by_anomaly": {
+      "logical_anomalies": 0.6145147780303938,
+      "structural_anomalies": 0.8770491803278688
+    },
+    "f1_max": 0.8552631578448148,
+    "threshold": -0.775062084197998,
+    "fp": 42,
+    "fn": 24,
+    "tp": 195,
+    "tn": 80,
+    "normal": 122,
+    "defects": 219,
+    "fpr": 34.42622950819672,
+    "fnr": 10.95890410958904,
+    "total_error": 66,
+    "total_images": 341,
+    "elapsed_sec": 44.015119791030884
+  },
+  "splicing_connectors": {
+    "category": "splicing_connectors",
+    "auroc": 0.967605695127792,
+    "by_anomaly": {
+      "logical_anomalies": 0.9576719576719576,
+      "structural_anomalies": 0.9802273850716757
+    },
+    "efficient_ad_image_auroc": 0.9633387033569903,
+    "efficient_ad_by_anomaly": {
+      "logical_anomalies": 0.9474789915966386,
+      "structural_anomalies": 0.9834898665348493
+    },
+    "f1_max": 0.9374999999500013,
+    "threshold": 1.5076605081558228,
+    "fp": 11,
+    "fn": 13,
+    "tp": 180,
+    "tn": 108,
+    "normal": 119,
+    "defects": 193,
+    "fpr": 9.243697478991598,
+    "fnr": 6.7357512953367875,
+    "total_error": 24,
+    "total_images": 312,
+    "elapsed_sec": 41.19222164154053
+  }
+}

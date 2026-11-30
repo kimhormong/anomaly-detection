@@ -36,7 +36,13 @@ vi.mock("../src/services/anomalyApi", () => ({
   getAnomaliesByDevice: mocks.history,
 }));
 vi.mock("../src/services/configApi", () => ({
-  getTrendConfig: async () => ({ ma_window: 20, roc_window: 5, enabled: true }),
+  getTrendConfig: async () => ({
+    ma_window: 20,
+    roc_window: 5,
+    enabled: true,
+    warning_threshold: 0.5,
+    critical_threshold: 0.75,
+  }),
 }));
 vi.mock("../src/components/AnomalyChart", () => ({ default: () => null }));
 
@@ -46,8 +52,12 @@ function mount() {
   );
   return {
     view,
+    // The latest score now lives in the status banner.
     metrics: within(
-      view.getByRole("region", { name: "Selected range measurements" }),
+      view.getByRole("region", { name: "Current inspection status" }),
+    ),
+    status: within(
+      view.getByRole("region", { name: "Current inspection status" }),
     ),
   };
 }
@@ -80,14 +90,50 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("dashboard metrics follow the selected range", () => {
+  it("flags a silent device as stale in live ranges but not in custom ranges", async () => {
+    const silent = measurement(10, 0.9, "CRITICAL");
+    mocks.history.mockImplementation(async (_id, query) =>
+      query.has_image ? [] : [silent],
+    );
+    const { view, status } = mount();
+    await waitFor(() =>
+      expect(
+        status.getByText("No data for 10m", {
+          selector: ".status-hero-label",
+        }),
+      ).toBeTruthy(),
+    );
+    expect(status.getByText(/stopped reporting/)).toBeTruthy();
+    fireEvent.change(view.getByRole("combobox", { name: /Historical range/ }), {
+      target: { value: "custom" },
+    });
+    fireEvent.change(view.getByLabelText("From (local time)"), {
+      target: { value: localInput(Date.now() - 20 * 60000) },
+    });
+    fireEvent.change(view.getByLabelText("To (local time)"), {
+      target: { value: localInput(Date.now()) },
+    });
+    fireEvent.click(view.getByRole("button", { name: "Apply range" }));
+    await waitFor(() =>
+      expect(
+        status.getByText("NG", { selector: ".status-hero-label" }),
+      ).toBeTruthy(),
+    );
+  });
   it("shows No data instead of an unrelated all-time latest status", async () => {
     const outside = measurement(180, 0.99, "CRITICAL");
     mocks.history.mockImplementation(async (_id, query) =>
       query.start_time ? [] : [outside],
     );
-    const { metrics } = mount();
-    await waitFor(() => expect(metrics.getByText("No data")).toBeTruthy());
-    expect(metrics.queryByText("NG (Not Good)")).toBeNull();
+    const { metrics, status } = mount();
+    await waitFor(() =>
+      expect(
+        status.getByText("No data", { selector: ".status-hero-label" }),
+      ).toBeTruthy(),
+    );
+    expect(
+      status.queryByText("NG", { selector: ".status-hero-label" }),
+    ).toBeNull();
     expect(metrics.queryByText("0.990")).toBeNull();
     expect(
       mocks.history.mock.calls.every(
@@ -105,16 +151,25 @@ describe("dashboard metrics follow the selected range", () => {
           ? [older]
           : [],
     );
-    const { view, metrics } = mount();
+    const { view, metrics, status } = mount();
     await waitFor(() =>
-      expect(metrics.getByText("NG (Not Good)")).toBeTruthy(),
+      expect(
+        status.getByText("No data for 45m", { selector: ".status-hero-label" }),
+      ).toBeTruthy(),
     );
     fireEvent.change(view.getByRole("combobox", { name: /Historical range/ }), {
       target: { value: "5m" },
     });
-    await waitFor(() => expect(metrics.getByText("No data")).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        status.getByText("No data", { selector: ".status-hero-label" }),
+      ).toBeTruthy(),
+    );
     expect(metrics.queryByText("0.900")).toBeNull();
-    expect(metrics.queryByText("NG (Not Good)")).toBeNull();
+    expect(
+      status.queryByText("NG", { selector: ".status-hero-label" }),
+    ).toBeNull();
+    expect(status.queryByText(/No data for/)).toBeNull();
   });
 
   it("uses the latest point in a custom range and ignores live events outside it", async () => {
@@ -122,9 +177,11 @@ describe("dashboard metrics follow the selected range", () => {
     mocks.history.mockImplementation(async (_id, query) =>
       query.has_image ? [] : [older],
     );
-    const { view, metrics } = mount();
+    const { view, metrics, status } = mount();
     await waitFor(() =>
-      expect(metrics.getByText("NG (Not Good)")).toBeTruthy(),
+      expect(
+        status.getByText("No data for 45m", { selector: ".status-hero-label" }),
+      ).toBeTruthy(),
     );
     fireEvent.change(view.getByRole("combobox", { name: /Historical range/ }), {
       target: { value: "custom" },
@@ -137,13 +194,58 @@ describe("dashboard metrics follow the selected range", () => {
     });
     fireEvent.click(view.getByRole("button", { name: "Apply range" }));
     await waitFor(() =>
-      expect(metrics.getByText("NG (Not Good)")).toBeTruthy(),
+      expect(
+        status.getByText("NG", { selector: ".status-hero-label" }),
+      ).toBeTruthy(),
     );
     act(() => mocks.onEvent?.(measurement(0, 0.2, "NORMAL")));
-    expect(metrics.getByText("NG (Not Good)")).toBeTruthy();
+    expect(
+      status.getByText("NG", { selector: ".status-hero-label" }),
+    ).toBeTruthy();
     expect(metrics.queryByText("0.200")).toBeNull();
     act(() => mocks.onEvent?.(measurement(44, 0.6, "WARNING")));
-    await waitFor(() => expect(metrics.getByText("Warning")).toBeTruthy());
-    expect(metrics.queryByText("NG (Not Good)")).toBeNull();
+    await waitFor(() =>
+      expect(
+        status.getByText("Warning", { selector: ".status-hero-label" }),
+      ).toBeTruthy(),
+    );
+    expect(
+      status.queryByText("NG", { selector: ".status-hero-label" }),
+    ).toBeNull();
+  });
+
+  it("shows the latest score in the banner and only flagged images", async () => {
+    const latest = measurement(1, 0.3, "WARNING");
+    const image = (minutesAgo: number, score: number): AnomalyEvent => ({
+      ...measurement(minutesAgo, score, "NORMAL"),
+      id: `image-${minutesAgo}`,
+      image_url: `/images/jetson_01/${minutesAgo}.png`,
+    });
+    mocks.history.mockImplementation(async (_id, query) =>
+      query.has_image
+        ? [image(4, 0.9), image(3, 0.2), image(2, 0.6)]
+        : [latest],
+    );
+    const { view, status } = mount();
+    await waitFor(() =>
+      expect(
+        status.getByText("0.300", { selector: ".status-hero-score" }),
+      ).toBeTruthy(),
+    );
+    expect(view.queryByText("Rate of change")).toBeNull();
+    expect(view.queryByText("Average")).toBeNull();
+    const images = within(
+      view.getByRole("heading", { name: "Flagged images" }).closest("section")!,
+    );
+    await waitFor(() =>
+      expect(images.getByText("Score above NG")).toBeTruthy(),
+    );
+    expect(images.getByText("Score above Warning")).toBeTruthy();
+    expect(images.queryByText("0.200")).toBeNull();
+    expect(images.getAllByRole("img")).toHaveLength(2);
+    // Newest flagged image first.
+    expect(images.getAllByText(/^0\.\d{3}$/).map((n) => n.textContent)).toEqual(
+      ["0.600", "0.900"],
+    );
   });
 });

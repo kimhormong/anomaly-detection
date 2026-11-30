@@ -10,7 +10,7 @@ from simulator.generators import CategoryStreamGenerator, make_generators
 from simulator.inference import (
     CategoryDataset,
     InferenceBackend,
-    PUADV2TensorRTBackend,
+    PUADV2Backend,
     discover_all_category_datasets,
     render_heatmap_png,
 )
@@ -49,7 +49,7 @@ async def simulate_device(
     stop: asyncio.Event,
 ) -> None:
     description = (
-        f"PUAD v2 Final TensorRT (Teacher FP16, Student INT8, AutoEncoder INT8) "
+        f"PUAD v2 Final {config.backend_label} "
         f"inspection stream for category '{generator.category}' ({generator.spec.domain_label})."
     )
     logger.info(
@@ -143,7 +143,7 @@ async def run(
     )
     owns_backend = backend is None
     active_backend: InferenceBackend = (
-        PUADV2TensorRTBackend(config.engines_dir) if backend is None else backend
+        PUADV2Backend(config.engines_dir, config.backend) if backend is None else backend
     )
 
     budget = EventBudget(config.max_events)
@@ -152,9 +152,10 @@ async def run(
         generators = make_generators(config, resolved_datasets)
         device_count = len(generators)
         logger.info(
-            "Simulating %d category devices with PUAD v2 Final TensorRT; "
+            "Simulating %d category devices with PUAD v2 Final %s; "
             "interval=%.3fs per device; max_events=%s",
             device_count,
+            config.backend_label,
             config.interval,
             config.max_events or "unlimited",
         )

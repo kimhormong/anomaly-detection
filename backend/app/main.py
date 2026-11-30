@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from datetime import timedelta
 from types import SimpleNamespace
 
 from fastapi import FastAPI, Request
@@ -9,12 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException
 
-from app.api import anomalies, config, devices, health, websocket
+from app.api import alerts, anomalies, config, devices, health, websocket
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.logging import setup_logging
 from app.db.questdb import QuestDB
 from app.db.repository import QuestRepository
+from app.services.alert_service import AlertService
 from app.services.anomaly_service import AnomalyService
 from app.services.config_service import ConfigService
 from app.services.device_service import DeviceService
@@ -35,6 +37,16 @@ def create_app(settings: Settings | None = None, repository=None, database=None)
     c.anomalies = AnomalyService(
         repo, c.devices, c.configs, c.images, c.hub, settings.max_history_rows
     )
+    c.alerts = AlertService(repo, c.devices, c.hub, timedelta(seconds=settings.alert_stale_seconds))
+    c.anomalies.alerts = c.alerts
+
+    async def stale_checks():
+        while True:
+            await asyncio.sleep(settings.alert_check_seconds)
+            try:
+                await c.alerts.check_stale()
+            except Exception:
+                logger.exception("stale_check_failed")
 
     @asynccontextmanager
     async def lifespan(app):
@@ -42,7 +54,13 @@ def create_app(settings: Settings | None = None, repository=None, database=None)
         await db.initialize()
         if not await c.images.health():
             raise RuntimeError("Image storage is unavailable")
-        yield
+        checker = asyncio.create_task(stale_checks())
+        try:
+            yield
+        finally:
+            checker.cancel()
+            with suppress(asyncio.CancelledError):
+                await checker
 
     application = FastAPI(title="Industrial Anomaly Monitor", version="0.1.0", lifespan=lifespan)
     application.state.container = c
@@ -111,6 +129,7 @@ def create_app(settings: Settings | None = None, repository=None, database=None)
 
     for router in (
         anomalies.router,
+        alerts.router,
         devices.router,
         config.router,
         health.router,

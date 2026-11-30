@@ -27,3 +27,6 @@ frontend/.env.*
 # Simulator
 simulator/.venv/
 simulator/.env
+v2_final_tensorrt/
+dataset/
+puad_v2_final_tensorrt.zip

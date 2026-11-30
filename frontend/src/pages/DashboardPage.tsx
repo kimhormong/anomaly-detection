@@ -5,31 +5,25 @@ import { useAnomalyWebSocket } from "../hooks/useAnomalyWebSocket";
 import { getAnomaliesByDevice } from "../services/anomalyApi";
 import { getTrendConfig } from "../services/configApi";
 import { errorMessage } from "../services/apiClient";
-import { mergeEvents, statusMeta, type AnomalyEvent } from "../types/anomaly";
+import { mergeEvents, type AnomalyEvent } from "../types/anomaly";
 import type { TrendConfig } from "../types/config";
-import MetricCard from "../components/MetricCard";
-import StatusBadge from "../components/StatusBadge";
+import StatusHero from "../components/StatusHero";
 import AnomalyChart from "../components/AnomalyChart";
 import TrendOverview from "../components/TrendOverview";
 import DeviceSelector from "../components/DeviceSelector";
 import RecentAnomalies from "../components/RecentAnomalies";
 import { Icon } from "../components/Icon";
-const ranges = {
-  "5m": 5 * 60000,
-  "30m": 30 * 60000,
-  "1h": 3600000,
-  "2h": 2 * 3600000,
-  "4h": 4 * 3600000,
-  "24h": 86400000,
-};
-const format = (value?: number, signed = false) =>
-  value === undefined
-    ? "—"
-    : `${signed && value > 0 ? "+" : ""}${value.toFixed(3)}`;
-const localInput = (date: Date) =>
-  new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16);
+import { elapsed, isStale } from "../utils/fleet";
+import { isFlaggedScore } from "../types/anomaly";
+import {
+  localInput,
+  rangeLabels,
+  rangeOptions,
+  ranges,
+} from "../utils/timeRange";
+// Newest images fetched to look for flagged ones; up to FLAGGED_SHOWN are shown.
+const IMAGE_CANDIDATES = 200;
+const FLAGGED_SHOWN = 4;
 export default function DashboardPage() {
   const {
     devices,
@@ -58,6 +52,8 @@ export default function DashboardPage() {
   const [error, setError] = useState("");
   const [imageError, setImageError] = useState("");
   const [configError, setConfigError] = useState("");
+  // Header slot where the chart renders its view controls.
+  const [toolbarEl, setToolbarEl] = useState<HTMLDivElement | null>(null);
   const liveBuffer = useRef<AnomalyEvent[]>([]);
   const latestTimestamp = useRef(-Infinity);
   const activeBounds = useRef(bounds);
@@ -88,12 +84,17 @@ export default function DashboardPage() {
       setImages((previous) =>
         mergeEvents(previous, event.image_url ? [event] : [])
           .filter(inRange)
-          .slice(-8),
+          .slice(-IMAGE_CANDIDATES),
       );
     },
     [range, applied, resync],
   );
   const { connection, malformedCount } = useAnomalyWebSocket(onEvent, resync);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 10_000);
+    return () => clearInterval(timer);
+  }, []);
   useEffect(() => {
     const timer = setInterval(resync, 30000);
     return () => clearInterval(timer);
@@ -154,7 +155,7 @@ export default function DashboardPage() {
         }),
       getAnomaliesByDevice(
         selected,
-        { ...query, has_image: true, limit: 8 },
+        { ...query, has_image: true, limit: IMAGE_CANDIDATES },
         controller.signal,
       )
         .then((rows) => {
@@ -165,7 +166,7 @@ export default function DashboardPage() {
               rows,
             )
               .filter(inRange)
-              .slice(-8),
+              .slice(-IMAGE_CANDIDATES),
           );
         })
         .catch((e) => {
@@ -200,9 +201,18 @@ export default function DashboardPage() {
       (range !== "custom" || applied.start !== 0),
   );
   const current = error ? null : (visibleHistory.at(-1) ?? null);
+  // Newest first; judged by each image's own score, not the moving average.
+  const flagged = [...images]
+    .reverse()
+    .filter((image) => isFlaggedScore(image.score, config));
+  // Staleness only applies to live (rolling) ranges; custom ranges are historical.
+  const staleFor =
+    current && range !== "custom" && isStale(current.timestamp, now)
+      ? elapsed(current.timestamp, now)
+      : undefined;
   const emptyStatus = error ? "Unavailable" : loading ? "Loading…" : "No data";
   return (
-    <>
+    <div className="dashboard-page">
       <div className="page-heading">
         <div>
           <h1>
@@ -237,12 +247,11 @@ export default function DashboardPage() {
               setImages([]);
             }}
           >
-            <option value="5m">Last 5 minutes</option>
-            <option value="30m">Last 30 minutes</option>
-            <option value="1h">Last 1 hour</option>
-            <option value="2h">Last 2 hours</option>
-            <option value="4h">Last 4 hours</option>
-            <option value="24h">Last 24 hours</option>
+            {rangeOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
             <option value="custom">Custom range</option>
           </select>
         </label>
@@ -300,71 +309,58 @@ export default function DashboardPage() {
           continue to display.
         </div>
       )}
-      <section className="metrics" aria-label="Selected range measurements">
-        <MetricCard
-          label="Latest score"
-          value={format(current?.score)}
-          note="Latest measurement in selected range"
-          accent
-        />
-        <MetricCard
-          label="Moving average"
-          value={format(current?.moving_average)}
-          note={
-            config
-              ? `${config.ma_window}-sample moving window`
-              : "Configured score average"
-          }
-        />
-        <MetricCard
-          label="Rate of change"
-          value={format(current?.rate_of_change, true)}
-          note={
-            config
-              ? `Score / sample · ${config.roc_window}-sample window`
-              : "Moving-average change per sample"
-          }
-        />
-        <MetricCard
-          label="Inspection status"
-          value={
-            <StatusBadge status={current?.status} emptyLabel={emptyStatus} />
-          }
-          note={
-            current
-              ? config && !config.enabled
-                ? "Trend analysis is disabled"
-                : statusMeta[current.status].description
-              : error
-                ? "Unable to load the selected range"
-                : loading
-                  ? "Loading selected range…"
-                  : "No measurements in selected range"
-          }
-        />
-      </section>
+      <StatusHero
+        current={current}
+        config={config}
+        deviceLabel={device?.name}
+        staleFor={staleFor}
+        emptyLabel={emptyStatus}
+        emptyNote={
+          error
+            ? "Unable to load the selected range"
+            : loading
+              ? "Loading selected range…"
+              : "No measurements in selected range"
+        }
+        gaugeNote={
+          !selected
+            ? "Select a device to view thresholds"
+            : configError
+              ? `Thresholds unavailable: ${configError}`
+              : "Loading thresholds…"
+        }
+      />
       <section className="panel trend-panel">
-        <div className="section-heading">
+        <div className="section-heading trend-heading">
           <div>
             <div className="section-title">
               <Icon name="pulse" />
               <h2>Score trend</h2>
             </div>
             <p>
-              {device
-                ? `${device.name} / ${device.device_id}`
-                : "Select a device to view measurements"}
+              {device ? device.name : "Select a device to view measurements"}
               <span className="separator">·</span>
-              {range === "custom"
-                ? "Historical view"
-                : "Live & historical measurements"}
+              {rangeLabels[range]}
+              <span className="separator">·</span>
+              {visibleHistory.length.toLocaleString()} measurements
             </p>
           </div>
+          <div ref={setToolbarEl} className="trend-toolbar-slot" />
         </div>
-        {configError && (
-          <p className="inline-note error-text">
-            Thresholds unavailable: {configError}
-          </p>
+        {(configError || visibleHistory.length >= 10000) && (
+          <div className="trend-notes">
+            {configError && (
+              <p className="error-text">
+                Thresholds unavailable: {configError}
+              </p>
+            )}
+            {visibleHistory.length >= 10000 && (
+              <p>
+                Showing the latest 10,000 measurements — narrow the range for
+                full detail.
+              </p>
+            )}
+          </div>
         )}
         <TrendOverview events={visibleHistory} />
         <div className="chart-container">
@@ -374,6 +370,7 @@ export default function DashboardPage() {
             config={config}
             start={bounds.start}
             end={bounds.end}
+            toolbarTarget={toolbarEl}
           />
           {((loading && !visibleHistory.length) ||
             error ||
@@ -401,27 +398,18 @@ export default function DashboardPage() {
             </div>
           )}
         </div>
-        <div className="panel-footer">
-          <span>
-            {visibleHistory.length.toLocaleString()} measurements
-            {visibleHistory.length >= 10000 &&
-              " · Latest 10,000 shown; narrow range for full detail"}
-          </span>
-          <span>
-            Updated{" "}
-            {current ? new Date(current.timestamp).toLocaleString() : "—"}
-          </span>
-        </div>
       </section>
       <section className="panel">
         <div className="section-heading">
           <div>
             <div className="section-title">
               <Icon name="image" />
-              <h2>Recent anomaly images</h2>
-              <span className="count-badge">{images.length}</span>
+              <h2>Flagged images</h2>
+              <span className="count-badge">{flagged.length}</span>
             </div>
-            <p>Saved inspection images in the selected time range.</p>
+            <p>
+              Latest images whose own score reached the Warning or NG threshold.
+            </p>
           </div>
           <div className="image-section-actions">
             {selected && (
@@ -435,12 +423,16 @@ export default function DashboardPage() {
           </div>
         </div>
         <RecentAnomalies
-          events={[...images].reverse()}
+          events={flagged}
           config={config}
-          loading={loading}
+          loading={loading || (!config && !configError && !!selected)}
           error={imageError}
+          limit={FLAGGED_SHOWN}
+          scoreBadges
+          emptyTitle="No flagged images in this range"
+          emptyDescription="Images appear here when an inspection's score reaches the Warning threshold."
         />
       </section>
-    </>
+    </div>
   );
 }

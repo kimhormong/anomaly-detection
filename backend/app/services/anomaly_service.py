@@ -8,6 +8,7 @@ from fastapi import UploadFile
 
 from app.core.errors import AppError
 from app.db.repository import Repository
+from app.models.analysis import DeviceAnalysis
 from app.models.anomaly import (
     AnomalyImage,
     AnomalyImagePage,
@@ -15,9 +16,13 @@ from app.models.anomaly import (
     AnomalyRecord,
     AnomalyResult,
     ImageCursor,
+    PagedAnomalyEvents,
     PagedAnomalyImages,
+    ReviewedRecord,
     Status,
 )
+from app.models.review import Review
+from app.services.analysis_service import analyse
 from app.services.config_service import ConfigService
 from app.services.device_service import DeviceService
 from app.services.image_service import ImageService
@@ -25,6 +30,9 @@ from app.services.trend_service import TrendService
 from app.services.websocket_service import WebSocketHub
 
 logger = logging.getLogger(__name__)
+
+# Rows fetched per database query while streaming a CSV export.
+EXPORT_CHUNK = 5000
 
 
 def record_key(record: AnomalyRecord) -> tuple[datetime, str]:
@@ -44,6 +52,9 @@ class AnomalyService:
         self.repository, self.devices, self.configs = repository, devices, configs
         self.images, self.hub, self.history_limit = images, hub, history_limit
         self.trends = TrendService()
+        self.alerts = None  # an AlertService, wired up in create_app
+        # Newest rows analysed per request; older ones are reported as truncated.
+        self.analysis_limit = 200_000
 
     async def _derive(self, rows: list[AnomalyRecord]) -> list[AnomalyResult]:
         results = []
@@ -92,6 +103,12 @@ class AnomalyService:
                 await self.images.delete(record.image_url)
             raise
         self.hub.broadcast({"type": "anomaly", **result.model_dump(mode="json")})
+        if self.alerts is not None:
+            # Alerting must never make an accepted measurement look failed.
+            try:
+                await self.alerts.on_result(result)
+            except Exception:
+                logger.exception("alert_check_failed device_id=%s", value.device_id)
         logger.debug("anomaly_ingested device_id=%s id=%s", value.device_id, record.id)
         return result
 
@@ -183,3 +200,126 @@ class AnomalyService:
             total=total,
             total_pages=(total + limit - 1) // limit,
         )
+
+    async def paged_events(
+        self,
+        device_id: str,
+        limit: int,
+        page: int,
+        sort: Literal["asc", "desc"] = "desc",
+        start: datetime | None = None,
+        end: datetime | None = None,
+        has_image: bool | None = None,
+        product: str | None = None,
+    ) -> PagedAnomalyEvents:
+        """Every inspection result one device sent, a page at a time, exactly as stored.
+
+        No trend values are derived here: the rows are what the client submitted.
+        """
+        if start and end and start > end:
+            raise AppError(422, "invalid_time_range", "start_time must precede end_time")
+        await self.devices.get(device_id)
+        total = await self.repository.event_count(device_id, start, end, has_image, product)
+        rows = await self.repository.event_records(
+            device_id,
+            limit,
+            offset=(page - 1) * limit,
+            sort=sort,
+            start=start,
+            end=end,
+            has_image=has_image,
+            product=product,
+        )
+        reviews = await self.repository.reviews(device_id, [row.id for row in rows])
+        items = [
+            ReviewedRecord(**row.model_dump(), review=reviews.get(row.id, (None,))[0])
+            for row in rows
+        ]
+        return PagedAnomalyEvents(
+            items=items,
+            page=page,
+            total=total,
+            total_pages=(total + limit - 1) // limit,
+        )
+
+    async def analysis(
+        self, device_id: str, start: datetime | None = None, end: datetime | None = None
+    ) -> DeviceAnalysis:
+        """Accuracy, score spread and problem images, judged at the device's NG threshold."""
+        if start and end and start > end:
+            raise AppError(422, "invalid_time_range", "start_time must precede end_time")
+        await self.devices.get(device_id)
+        config = await self.configs.get(device_id)
+        rows = await self.repository.analysis_rows(device_id, start, end, self.analysis_limit + 1)
+        truncated = len(rows) > self.analysis_limit
+        reviews = await self.repository.reviews(device_id)
+        return analyse(
+            device_id,
+            rows[: self.analysis_limit],
+            config.critical_threshold,
+            truncated,
+            {anomaly_id: verdict for anomaly_id, (verdict, _) in reviews.items()},
+        )
+
+    async def _reviewable(self, device_id: str, anomaly_id: str) -> None:
+        await self.devices.get(device_id)
+        if await self.repository.record(device_id, anomaly_id) is None:
+            raise AppError(404, "anomaly_not_found", "Inspection result not found")
+
+    async def review(self, device_id: str, anomaly_id: str) -> Review:
+        await self._reviewable(device_id, anomaly_id)
+        verdict, reviewed_at = (await self.repository.reviews(device_id, [anomaly_id])).get(
+            anomaly_id, (None, None)
+        )
+        return Review(
+            anomaly_id=anomaly_id, device_id=device_id, verdict=verdict, reviewed_at=reviewed_at
+        )
+
+    async def save_review(self, device_id: str, anomaly_id: str, verdict: str | None) -> Review:
+        """Record what an operator says the item really was; None withdraws the review."""
+        await self._reviewable(device_id, anomaly_id)
+        reviewed_at = datetime.now(UTC)
+        await self.repository.save_review(anomaly_id, device_id, verdict or "cleared", reviewed_at)
+        return Review(
+            anomaly_id=anomaly_id,
+            device_id=device_id,
+            verdict=verdict,
+            reviewed_at=reviewed_at if verdict else None,
+        )
+
+    async def export_rows(
+        self,
+        device_id: str,
+        sort: Literal["asc", "desc"] = "desc",
+        start: datetime | None = None,
+        end: datetime | None = None,
+        has_image: bool | None = None,
+        product: str | None = None,
+    ):
+        """Every matching result with its review, in chunks, for the CSV download."""
+        if start and end and start > end:
+            raise AppError(422, "invalid_time_range", "start_time must precede end_time")
+        await self.devices.get(device_id)
+        reviews = await self.repository.reviews(device_id)
+
+        async def chunks():
+            offset = 0
+            while True:
+                rows = await self.repository.event_records(
+                    device_id,
+                    EXPORT_CHUNK,
+                    offset=offset,
+                    sort=sort,
+                    start=start,
+                    end=end,
+                    has_image=has_image,
+                    product=product,
+                )
+                if not rows:
+                    return
+                yield [(row, reviews.get(row.id, (None,))[0]) for row in rows]
+                if len(rows) < EXPORT_CHUNK:
+                    return
+                offset += EXPORT_CHUNK
+
+        return chunks()

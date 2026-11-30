@@ -302,3 +302,242 @@ def test_apply_all_reports_partial_database_failure_and_can_retry(client):
     repo.save_config = original
     assert client.put("/api/v1/config/trend", json={"ma_window": 9}).status_code == 200
     assert client.get("/api/v1/config/trend/jetson_02").json()["ma_window"] == 9
+
+
+SENT_FIELDS = {
+    "review",
+    "id",
+    "device_id",
+    "timestamp",
+    "product_id",
+    "raw_score",
+    "normalized_score",
+    "model_name",
+    "model_version",
+    "latency_ms",
+    "image_url",
+}
+
+
+def sent(item):
+    return {key: item.get(key) for key in SENT_FIELDS}
+
+
+def test_device_events_pages_stored_records_as_sent(client):
+    for second, score in enumerate([0.1, 0.2, 0.9, 0.95, 0.3]):
+        response = client.post(
+            "/api/v1/anomalies",
+            data=data(
+                score=score,
+                second=second,
+                normalized_score=str(score / 2),
+                product_id=f"bottle_good_{second:03d}",
+                model_name="puad_v2_final",
+                latency_ms="12.5",
+            ),
+        )
+        assert response.status_code == 201, response.text
+    client.post("/api/v1/devices", json={"device_id": "jetson_02", "name": "Other device"})
+    client.post("/api/v1/anomalies", data=data(device_id="jetson_02"))
+    expected = [sent(item) for item in client.get("/api/v1/anomalies/jetson_01").json()]
+    assert len(expected) == 5
+    seen = []
+    for page_number in range(1, 4):
+        response = client.get(
+            "/api/v1/anomalies/jetson_01/events", params={"page": page_number, "limit": 2}
+        )
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert (page["page"], page["total"], page["total_pages"]) == (page_number, 5, 3)
+        seen.extend(page["items"])
+    # Rows hold exactly the submitted fields: nothing derived is added.
+    assert all(set(item) == SENT_FIELDS for item in seen)
+    assert seen == expected
+    assert seen[0]["product_id"] == "bottle_good_004"
+    assert (seen[0]["raw_score"], seen[0]["normalized_score"]) == (0.3, 0.15)
+    ascending = []
+    for page_number in range(1, 4):
+        ascending.extend(
+            client.get(
+                "/api/v1/anomalies/jetson_01/events",
+                params={"page": page_number, "limit": 2, "sort": "asc"},
+            ).json()["items"]
+        )
+    assert ascending == list(reversed(expected))
+    ranged = client.get(
+        "/api/v1/anomalies/jetson_01/events",
+        params={"start_time": "2026-11-02T17:20:01Z", "end_time": "2026-11-02T17:20:03Z"},
+    ).json()
+    assert ranged["total"] == 3
+    assert [item["id"] for item in ranged["items"]] == [item["id"] for item in expected[1:4]]
+
+
+def test_device_events_empty_unknown_and_invalid(client):
+    assert client.get("/api/v1/anomalies/jetson_01/events").json() == {
+        "items": [],
+        "page": 1,
+        "total": 0,
+        "total_pages": 0,
+    }
+    assert client.get("/api/v1/anomalies/missing/events").status_code == 404
+    assert client.get("/api/v1/anomalies/jetson_01/events?page=0").status_code == 422
+    assert client.get("/api/v1/anomalies/jetson_01/events?limit=501").status_code == 422
+    assert client.get("/api/v1/anomalies/jetson_01/events?sort=sideways").status_code == 422
+    response = client.get(
+        "/api/v1/anomalies/jetson_01/events",
+        params={"start_time": "2026-11-02T18:00:00Z", "end_time": "2026-11-02T17:00:00Z"},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_time_range"
+
+
+def test_device_events_image_filter(client):
+    for second, score in enumerate([0.1, 0.9, 0.95, 0.2, 0.85, 0.3]):
+        files = {"image": ("x.png", png(), "image/png")} if second in (2, 4) else None
+        response = client.post(
+            "/api/v1/anomalies", data=data(score=score, second=second), files=files
+        )
+        assert response.status_code == 201, response.text
+    full = [sent(item) for item in client.get("/api/v1/anomalies/jetson_01").json()]
+    with_images = [item for item in full if item["image_url"]]
+    assert len(with_images) == 2
+    page = client.get(
+        "/api/v1/anomalies/jetson_01/events", params={"has_image": "true", "limit": 1}
+    ).json()
+    assert (page["total"], page["total_pages"]) == (2, 2)
+    second_page = client.get(
+        "/api/v1/anomalies/jetson_01/events",
+        params={"has_image": "true", "limit": 1, "page": 2},
+    ).json()
+    assert page["items"] + second_page["items"] == with_images
+    ascending = client.get(
+        "/api/v1/anomalies/jetson_01/events", params={"has_image": "true", "sort": "asc"}
+    ).json()["items"]
+    assert ascending == list(reversed(with_images))
+    without = client.get("/api/v1/anomalies/jetson_01/events", params={"has_image": "false"}).json()
+    assert without["total"] == 4
+    assert all(item["image_url"] is None for item in without["items"])
+
+
+def test_operator_review_round_trip_and_events(client):
+    first = client.post("/api/v1/anomalies", data=data(second=0)).json()
+    second = client.post("/api/v1/anomalies", data=data(second=1)).json()
+    url = f"/api/v1/anomalies/jetson_01/{first['id']}/review"
+    assert client.get(url).json() == {
+        "anomaly_id": first["id"],
+        "device_id": "jetson_01",
+        "verdict": None,
+        "reviewed_at": None,
+    }
+    saved = client.put(url, json={"verdict": "good"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["verdict"] == "good" and saved.json()["reviewed_at"]
+    client.put(url, json={"verdict": "defective"})
+    assert client.get(url).json()["verdict"] == "defective"
+    items = client.get("/api/v1/anomalies/jetson_01/events").json()["items"]
+    assert {item["id"]: item["review"] for item in items} == {
+        first["id"]: "defective",
+        second["id"]: None,
+    }
+    # Clearing withdraws the review.
+    assert client.put(url, json={"verdict": None}).json()["verdict"] is None
+    assert client.get(url).json()["verdict"] is None
+
+
+def test_review_rejects_unknown_rows_and_bad_verdicts(client):
+    row = client.post("/api/v1/anomalies", data=data()).json()
+    missing = "0" * 32
+    assert client.get(f"/api/v1/anomalies/jetson_01/{missing}/review").status_code == 404
+    assert client.get("/api/v1/anomalies/jetson_01/not-an-id/review").status_code == 422
+    client.post("/api/v1/devices", json={"device_id": "jetson_02", "name": "Other"})
+    # A row can only be reviewed under the device that sent it.
+    assert client.get(f"/api/v1/anomalies/jetson_02/{row['id']}/review").status_code == 404
+    response = client.put(
+        f"/api/v1/anomalies/jetson_01/{row['id']}/review", json={"verdict": "maybe"}
+    )
+    assert response.status_code == 422
+
+
+def test_csv_export_includes_every_filtered_row_and_reviews(client, monkeypatch):
+    from app.services import anomaly_service
+
+    monkeypatch.setattr(anomaly_service, "EXPORT_CHUNK", 2)  # force several chunks
+    ids = []
+    for second in range(5):
+        product = "=HYPERLINK(evil)" if second == 4 else f"bottle_good_00{second}"
+        files = {"image": ("x.png", png(), "image/png")} if second % 2 else None
+        response = client.post(
+            "/api/v1/anomalies",
+            data=data(second=second, product_id=product, normalized_score="0.5"),
+            files=files,
+        )
+        ids.append(response.json()["id"])
+    client.put(f"/api/v1/anomalies/jetson_01/{ids[1]}/review", json={"verdict": "good"})
+    response = client.get("/api/v1/anomalies/jetson_01/events.csv", params={"sort": "asc"})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert 'filename="jetson_01-' in response.headers["content-disposition"]
+    lines = response.text.strip().splitlines()
+    assert lines[0].split(",")[:4] == ["timestamp", "id", "device_id", "product_id"]
+    rows = [line.split(",") for line in lines[1:]]
+    assert [r[1] for r in rows] == ids
+    assert rows[0][0] == "2026-11-02T17:20:00Z"
+    assert rows[1][-1] == "good" and rows[0][-1] == ""
+    # Spreadsheet formulas in text are defused.
+    assert rows[4][3] == "'=HYPERLINK(evil)"
+    only_images = (
+        client.get("/api/v1/anomalies/jetson_01/events.csv", params={"has_image": "true"})
+        .text.strip()
+        .splitlines()
+    )
+    assert len(only_images) == 3  # header + rows 1 and 3
+    assert client.get("/api/v1/anomalies/missing/events.csv").status_code == 404
+
+
+def test_excel_export_keeps_types_and_defuses_formulas(client):
+    from datetime import datetime
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    ids = []
+    for second in range(3):
+        product = "=HYPERLINK(evil)" if second == 2 else f"bottle_good_00{second}"
+        response = client.post(
+            "/api/v1/anomalies",
+            data=data(
+                second=second,
+                product_id=product,
+                normalized_score="0.5",
+                latency_ms="812.5",
+            ),
+        )
+        ids.append(response.json()["id"])
+    client.put(f"/api/v1/anomalies/jetson_01/{ids[0]}/review", json={"verdict": "defective"})
+    response = client.get(
+        "/api/v1/anomalies/jetson_01/events.xlsx",
+        params={"sort": "asc", "start_time": "2026-11-02T17:20:00Z"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert response.headers["content-disposition"].endswith('.xlsx"')
+    book = load_workbook(BytesIO(response.content))
+    assert book.sheetnames == ["Data", "About"]
+    sheet = book["Data"]
+    rows = list(sheet.iter_rows(values_only=True))
+    assert rows[0][:4] == ("Timestamp (UTC)", "Product ID", "Raw score", "Normalized score")
+    assert len(rows) == 4
+    first = rows[1]
+    assert first[0] == datetime(2026, 11, 2, 17, 20, 0)
+    assert (first[2], first[3], first[4]) == (0.8, 0.5, 812.5)  # numbers, not text
+    assert first[7] == "defective" and rows[2][7] is None
+    formula_cell = sheet.cell(row=4, column=2)
+    assert formula_cell.value == "=HYPERLINK(evil)" and formula_cell.data_type == "s"
+    assert sheet.freeze_panes == "A2" and sheet.auto_filter.ref == "A1:J4"
+    about = dict(book["About"].iter_rows(values_only=True))
+    assert about["Device"] == "Line 1 (jetson_01)"
+    assert about["Rows"] == "3" and about["From"].startswith("2026-11-02T17:20:00")
+    assert about["To"] == "Now" and about["Rows shown"] == "All results"
+    assert client.get("/api/v1/anomalies/missing/events.xlsx").status_code == 404

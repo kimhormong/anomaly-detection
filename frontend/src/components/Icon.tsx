@@ -11,7 +11,10 @@ export function Icon({
     | "image"
     | "chevron"
     | "moon"
-    | "sun";
+    | "sun"
+    | "table"
+    | "download"
+    | "bell";
   size?: number;
 }) {
   const paths = {
@@ -53,6 +56,19 @@ export function Icon({
       </>
     ),
     chevron: <path d="m9 5 7 7-7 7" />,
+    bell: (
+      <>
+        <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15Z" />
+        <path d="M10 20.5a2 2 0 0 0 4 0" />
+      </>
+    ),
+    download: <path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14" />,
+    table: (
+      <>
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M3 9h18M3 14.5h18M9 9v11" />
+      </>
+    ),
   };
   return (
     <svg

@@ -179,6 +179,27 @@ class GeneratorAndConfigTests(unittest.TestCase):
             _, p2 = second.next_image()
             self.assertEqual(p1, p2)
 
+    def test_every_result_gets_an_image_by_default(self):
+        datasets = _synthetic_datasets(("bottle",))
+        generator = CategoryStreamGenerator(
+            "jetson_bottle",
+            CATEGORY_SPECS["bottle"],
+            Mode.MIXED,
+            Config(seed=3),
+            datasets["bottle"],
+        )
+        self.assertTrue(
+            all(generator.wants_image(score) for score in (0.0, 0.2, 0.49, 0.5, 1.0) * 20)
+        )
+        never = CategoryStreamGenerator(
+            "jetson_bottle",
+            CATEGORY_SPECS["bottle"],
+            Mode.MIXED,
+            Config(seed=3, image_probability=0.0),
+            datasets["bottle"],
+        )
+        self.assertFalse(any(never.wants_image(score) for score in (0.1, 0.9) * 20))
+
     def test_configuration_cli_environment_and_validation(self):
         with patch.dict(
             "os.environ",
@@ -316,13 +337,6 @@ class ClientAndRunnerTests(unittest.IsolatedAsyncioTestCase):
 
 class TensorRTIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_twenty_bundles_verified_and_live_trt_inference(self):
-        config = Config()
-        datasets = discover_all_category_datasets(config.dataset_dir, ALL_CATEGORIES)
-        self.assertEqual(len(datasets), 20)
-        for cat in ALL_CATEGORIES:
-            spec = CATEGORY_SPECS[cat]
-            _verify_engine_bundle(config.engines_dir / spec.domain / spec.category)
-
         try:
             import tensorrt  # noqa: F401
             import torch
@@ -331,6 +345,13 @@ class TensorRTIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.skipTest("CUDA GPU not available")
         except ImportError:
             self.skipTest("TensorRT / PyTorch not installed in current test runner")
+
+        config = Config()
+        datasets = discover_all_category_datasets(config.dataset_dir, ALL_CATEGORIES)
+        self.assertEqual(len(datasets), 20)
+        for cat in ALL_CATEGORIES:
+            spec = CATEGORY_SPECS[cat]
+            _verify_engine_bundle(config.engines_dir / spec.domain / spec.category)
 
         backend = PUADV2TensorRTBackend(config.engines_dir)
         try:

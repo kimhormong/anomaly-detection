@@ -1,4 +1,5 @@
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import AwareDatetime, Field
 
@@ -55,6 +56,19 @@ class AnomalyImagePage(Model):
 
 class PagedAnomalyImages(Model):
     items: list[AnomalyImage]
+    page: int
+    total: int
+    total_pages: int
+
+
+class ReviewedRecord(AnomalyRecord):
+    """A stored inspection result plus the operator's current verdict, if any."""
+
+    review: Literal["defective", "good"] | None = None
+
+
+class PagedAnomalyEvents(Model):
+    items: list[ReviewedRecord]
     page: int
     total: int
     total_pages: int

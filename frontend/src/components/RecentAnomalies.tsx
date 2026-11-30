@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   evaluateImageStatus,
   eventKey,
+  type AnomalyStatus,
   type InspectionImage,
 } from "../types/anomaly";
 import type { TrendConfig } from "../types/config";
@@ -9,17 +10,29 @@ import { imageUrl } from "../config/api";
 import ImagePreview from "./ImagePreview";
 import StatusBadge from "./StatusBadge";
 import { Icon } from "./Icon";
+// Badge wording for a single image's own score, so it can't be mistaken for the
+// device status, which follows the moving average.
+const scoreBadge: Partial<
+  Record<AnomalyStatus, { tone: string; label: string }>
+> = {
+  CRITICAL: { tone: "critical", label: "Score above NG" },
+  WARNING: { tone: "warning", label: "Score above Warning" },
+};
 function Thumbnail({
   event,
   config,
   open,
+  scoreBadges,
 }: {
   event: InspectionImage;
   config?: TrendConfig | null;
   open: () => void;
+  scoreBadges: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const badgeStatus = evaluateImageStatus(event.score, config, event.status);
+  const badge =
+    scoreBadges && badgeStatus ? scoreBadge[badgeStatus] : undefined;
   return (
     <article className="image-card">
       <button
@@ -47,7 +60,14 @@ function Thumbnail({
       <div className="image-card-body">
         <div>
           <strong>{event.device_id}</strong>
-          {badgeStatus && <StatusBadge status={badgeStatus} />}
+          {scoreBadges
+            ? badge && (
+                <span className={`status-badge ${badge.tone}`}>
+                  <span className="status-dot" />
+                  {badge.label}
+                </span>
+              )
+            : badgeStatus && <StatusBadge status={badgeStatus} />}
         </div>
         <div className="image-meta">
           <span>
@@ -75,6 +95,7 @@ export default function RecentAnomalies({
   limit = 8,
   emptyTitle = "No anomaly images in this range",
   emptyDescription = "Images will appear here when a device submits an inspection image.",
+  scoreBadges = false,
 }: {
   events: InspectionImage[];
   config?: TrendConfig | null;
@@ -83,6 +104,8 @@ export default function RecentAnomalies({
   limit?: number | null;
   emptyTitle?: string;
   emptyDescription?: string;
+  /** Label badges as the image's own score rather than a status. */
+  scoreBadges?: boolean;
 }) {
   const [preview, setPreview] = useState<InspectionImage | null>(null);
   const available = events.filter((e) => imageUrl(e.image_url));
@@ -109,6 +132,7 @@ export default function RecentAnomalies({
               config={config}
               key={eventKey(event)}
               open={() => setPreview(event)}
+              scoreBadges={scoreBadges}
             />
           ))
         )}
