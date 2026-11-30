@@ -87,8 +87,8 @@ export const relativeTime = (timestamp: string, now: number) =>
 export const isStale = (timestamp: string, now: number) =>
   now - Date.parse(timestamp) > STALE_AFTER_MS;
 
-export const FLEET_PAGE_SIZES = [12, 24, 48] as const;
-export const DEFAULT_FLEET_PAGE_SIZE = 12;
+export const FLEET_PAGE_SIZES = [9, 18, 36] as const;
+export const DEFAULT_FLEET_PAGE_SIZE = 9;
 
 // One page of an already sorted list. An out-of-range page (for example after
 // devices were removed) is clamped to the nearest real page.
